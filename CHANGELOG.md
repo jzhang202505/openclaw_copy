@@ -63,6 +63,7 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Telegram/channel-actions: tolerate unresolved SecretRef tokens during action discovery so embedded prompt prep no longer crashes when `channels.telegram.botToken` (or per-account override) is exec/file-backed and not yet resolved by the active gateway runtime. Discovery returns an empty capability list; the runtime send path still uses the resolved snapshot and surfaces real auth failures there. Fixes #75433. Thanks @lonexreb.
 - fix: harden backend message action gateway routing [AI]. (#76374) Thanks @pgondhi987.
 - Gate QQBot streaming command auth [AI]. (#76375) Thanks @pgondhi987.
 - Plugins/release: make the published npm runtime verifier reject blank `openclaw.runtimeExtensions` entries instead of treating them as absent and passing via inferred outputs. Thanks @vincentkoc.
