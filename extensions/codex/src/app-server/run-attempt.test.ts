@@ -389,7 +389,10 @@ describe("runCodexAppServerAttempt", () => {
   it("starts Codex threads without duplicate OpenClaw workspace tools by default", async () => {
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
-    const appServer = createThreadLifecycleAppServerOptions();
+    const appServer = {
+      ...createThreadLifecycleAppServerOptions(),
+      personality: "friendly" as const,
+    };
     const request = vi.fn(async (method: string, _params: unknown) => {
       if (method === "thread/start") {
         return threadStartResult();
@@ -427,6 +430,7 @@ describe("runCodexAppServerAttempt", () => {
 
     expect(dynamicToolNames).toContain("message");
     expect(dynamicToolNames).toContain("web_search");
+    expect(startRequest?.[1]).toEqual(expect.objectContaining({ personality: "friendly" }));
     expect(dynamicToolNames).not.toEqual(
       expect.arrayContaining([
         "read",
@@ -2209,7 +2213,7 @@ describe("runCodexAppServerAttempt", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual(["thread/start", "thread/start"]);
   });
 
-  it("passes configured app-server policy, sandbox, service tier, and model on resume", async () => {
+  it("passes configured app-server policy, sandbox, service tier, personality, and model on resume", async () => {
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
     await writeExistingBinding(sessionFile, workspaceDir, { model: "gpt-5.2" });
@@ -2222,6 +2226,7 @@ describe("runCodexAppServerAttempt", () => {
           approvalsReviewer: "guardian_subagent",
           sandbox: "danger-full-access",
           serviceTier: "fast",
+          personality: "friendly",
         },
       },
     });
@@ -2236,6 +2241,7 @@ describe("runCodexAppServerAttempt", () => {
       approvalsReviewer: "guardian_subagent",
       sandbox: "danger-full-access",
       serviceTier: "fast",
+      personality: "friendly",
       developerInstructions: expect.stringContaining(CODEX_GPT5_BEHAVIOR_CONTRACT),
       persistExtendedHistory: true,
     });
@@ -2248,6 +2254,7 @@ describe("runCodexAppServerAttempt", () => {
             approvalsReviewer: "guardian_subagent",
             sandboxPolicy: { type: "dangerFullAccess" },
             serviceTier: "fast",
+            personality: "friendly",
             model: "gpt-5.4-codex",
           }),
         },
@@ -2298,6 +2305,7 @@ describe("runCodexAppServerAttempt", () => {
       approvalsReviewer: "guardian_subagent" as const,
       sandbox: "danger-full-access" as const,
       serviceTier: "flex" as const,
+      personality: "friendly" as const,
     };
 
     expect(buildThreadResumeParams(params, { threadId: "thread-1", appServer })).toEqual({
@@ -2307,6 +2315,7 @@ describe("runCodexAppServerAttempt", () => {
       approvalsReviewer: "guardian_subagent",
       sandbox: "danger-full-access",
       serviceTier: "flex",
+      personality: "friendly",
       developerInstructions: expect.stringContaining(CODEX_GPT5_BEHAVIOR_CONTRACT),
       persistExtendedHistory: true,
     });
@@ -2321,6 +2330,7 @@ describe("runCodexAppServerAttempt", () => {
         approvalsReviewer: "guardian_subagent",
         sandboxPolicy: { type: "dangerFullAccess" },
         serviceTier: "flex",
+        personality: "friendly",
       }),
     );
   });
