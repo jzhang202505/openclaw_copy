@@ -265,12 +265,20 @@ does not write synthetic Codex project-doc files or depend on Codex fallback
 filenames for persona files, because Codex fallbacks only apply when
 `AGENTS.md` is missing.
 
-For OpenClaw workspace parity, the Codex harness resolves the other bootstrap
-files (`SOUL.md`, `TOOLS.md`, `IDENTITY.md`, `USER.md`, `HEARTBEAT.md`,
-`BOOTSTRAP.md`, and `MEMORY.md` when present) and forwards them through Codex
-config instructions on `thread/start` and `thread/resume`. This keeps
-`SOUL.md` and related workspace persona/profile context visible without
-duplicating `AGENTS.md`.
+For OpenClaw workspace parity, the Codex harness resolves the available
+bootstrap files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `IDENTITY.md`, `USER.md`,
+`HEARTBEAT.md`, `BOOTSTRAP.md`, and `MEMORY.md` when present) and mirrors the
+non-missing files into Codex developer instructions on `thread/start` and
+`thread/resume`. This gives the native Codex runtime the same workspace
+bootstrap context earlier in the prompt stack while still treating those files
+as user-editable context, not as authority for tools, security, repository
+rules, or instruction priority.
+
+The harness also forwards the non-`AGENTS.md` bootstrap files through Codex
+config instructions for continuity with Codex's project context surface.
+`AGENTS.md` is omitted from config instructions because Codex already loads it
+natively; it is still mirrored in developer instructions so the OpenClaw
+bootstrap lane is complete.
 
 ## Add Codex alongside other models
 
@@ -499,6 +507,7 @@ To opt in to Codex guardian-reviewed approvals, set `appServer.mode:
           appServer: {
             mode: "guardian",
             serviceTier: "fast",
+            personality: "friendly",
           },
         },
       },
@@ -520,6 +529,13 @@ Individual policy fields still override `mode`, so advanced deployments can mix
 the preset with explicit choices. The older `guardian_subagent` reviewer value is
 still accepted as a compatibility alias, but new configs should use
 `auto_review`.
+
+`appServer.personality` is an optional native Codex app-server personality
+override. Use `"friendly"` when you want Codex runtime turns to preserve the
+warmer OpenClaw GPT-5 interaction style, `"pragmatic"` for a more utilitarian
+Codex tone, or `"none"` to disable Codex's native personality layer. The value is
+sent on thread start, thread resume, and each turn. Existing sessions may need
+`/new` or `/reset` before the updated native thread settings are observable.
 
 For an already-running app-server, use WebSocket transport:
 
@@ -637,6 +653,7 @@ Supported `appServer` fields:
 | `sandbox`           | `"danger-full-access"`                   | Native Codex sandbox mode sent to thread start/resume.                                                                                                                                                                               |
 | `approvalsReviewer` | `"user"`                                 | Use `"auto_review"` to let Codex review native approval prompts. `guardian_subagent` remains a legacy alias.                                                                                                                         |
 | `serviceTier`       | unset                                    | Optional Codex app-server service tier: `"fast"`, `"flex"`, or `null`. Invalid legacy values are ignored.                                                                                                                            |
+| `personality`       | unset                                    | Optional native Codex personality override: `"friendly"`, `"pragmatic"`, or `"none"`.                                                                                                                                                |
 
 OpenClaw-owned dynamic tool calls are bounded independently from
 `appServer.requestTimeoutMs`: each Codex `item/tool/call` request must receive

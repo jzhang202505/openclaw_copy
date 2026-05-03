@@ -174,6 +174,7 @@ async function attachExistingThread(params: {
       approvalsReviewer: runtime.approvalsReviewer,
       sandbox: runtime.sandbox,
       ...(runtime.serviceTier ? { serviceTier: runtime.serviceTier } : {}),
+      ...(runtime.personality ? { personality: runtime.personality } : {}),
       persistExtendedHistory: true,
     },
     { timeoutMs: runtime.requestTimeoutMs },
@@ -212,6 +213,7 @@ async function createThread(params: {
       approvalsReviewer: runtime.approvalsReviewer,
       sandbox: runtime.sandbox,
       ...(runtime.serviceTier ? { serviceTier: runtime.serviceTier } : {}),
+      ...(runtime.personality ? { personality: runtime.personality } : {}),
       developerInstructions:
         "This Codex thread is bound to an OpenClaw conversation. Answer normally; OpenClaw will deliver your final response back to the conversation.",
       experimentalRawEvents: true,
@@ -306,6 +308,7 @@ async function runBoundTurn(params: {
         ...((binding.serviceTier ?? runtime.serviceTier)
           ? { serviceTier: binding.serviceTier ?? runtime.serviceTier }
           : {}),
+        ...(runtime.personality ? { personality: runtime.personality } : {}),
       },
       { timeoutMs: runtime.requestTimeoutMs },
     );
