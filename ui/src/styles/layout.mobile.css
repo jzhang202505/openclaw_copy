@@ -267,7 +267,7 @@
 }
 
 /* Mobile-specific styles */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .shell {
     --shell-pad: 8px;
     --shell-gap: 8px;
@@ -277,6 +277,17 @@
   .topbar {
     padding: 10px 12px;
     min-height: auto;
+  }
+
+  .topbar .sidebar-menu-trigger,
+  .topbar .topbar-search,
+  .chat-mobile-controls-wrapper .chat-controls-mobile-toggle {
+    height: 44px;
+  }
+
+  .topbar .sidebar-menu-trigger,
+  .chat-mobile-controls-wrapper .chat-controls-mobile-toggle {
+    width: 44px;
   }
 
   .topnav-shell {
@@ -346,7 +357,10 @@
   }
 
   .shell--nav-collapsed:not(.shell--nav-drawer-open) .shell-nav {
-    width: 78px;
+    width: min(92vw, 320px);
+    transform: translateX(-100%);
+    opacity: 0;
+    pointer-events: none;
   }
 
   .sidebar-shell,
@@ -383,21 +397,39 @@
     display: flex;
   }
 
-  /* The dropdown panel — anchored below the gear in topbar */
+  .chat-mobile-controls-wrapper .chat-controls-sheet-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    border: 0;
+    padding: 0;
+    background: color-mix(in srgb, black 46%, transparent);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+  }
+
+  .chat-mobile-controls-wrapper .chat-controls-sheet-backdrop.open {
+    display: block;
+  }
+
+  /* Keep the controls panel below the topbar; iOS Safari can clip fixed bottom sheets. */
   .chat-mobile-controls-wrapper .chat-controls-dropdown {
     display: none;
-    position: absolute;
-    top: 100%;
-    right: 0;
+    position: fixed;
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    top: calc(var(--safe-area-top, 0px) + var(--shell-topbar-height) + 12px);
     z-index: 100;
     background: var(--card, #161b22);
     border: 1px solid var(--border, #30363d);
-    border-radius: var(--radius-md);
-    padding: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    border-radius: var(--radius-lg);
+    padding: 12px;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.48);
     flex-direction: column;
-    gap: 4px;
-    min-width: 220px;
+    gap: 10px;
+    max-height: min(58svh, 420px);
+    overflow-y: auto;
   }
 
   .chat-mobile-controls-wrapper .chat-controls-dropdown.open {
@@ -407,7 +439,7 @@
   .chat-mobile-controls-wrapper .chat-controls-dropdown .chat-controls {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 10px;
     width: 100%;
   }
 
@@ -420,21 +452,72 @@
   .chat-mobile-controls-wrapper .chat-controls-dropdown .chat-controls__session select {
     width: 100%;
     font-size: 14px;
+    min-height: 44px;
     padding: 10px 12px;
   }
 
   .chat-mobile-controls-wrapper .chat-controls-dropdown .chat-controls__thinking {
-    display: flex;
-    flex-direction: row;
-    gap: 6px;
-    padding: 4px 0;
-    justify-content: center;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 0;
   }
 
   .chat-mobile-controls-wrapper .chat-controls-dropdown .btn--icon {
-    min-width: 44px;
+    width: 100%;
+    min-width: 0;
     height: 44px;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 0 10px;
   }
+
+  .chat-mobile-controls-wrapper .chat-controls-dropdown .btn--icon svg,
+  .chat-mobile-controls-wrapper .chat-controls-dropdown .btn--icon > span:first-child {
+    flex: 0 0 auto;
+  }
+
+  .chat-controls__mobile-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    line-height: 1;
+  }
+
+  @media (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+    .chat-mobile-controls-wrapper .chat-controls-dropdown {
+      top: calc(var(--safe-area-top, 0px) + var(--shell-topbar-height) + 8px);
+      padding: 10px;
+      max-height: calc(100svh - var(--safe-area-top, 0px) - var(--shell-topbar-height) - 20px);
+    }
+
+    @media (min-width: 640px) {
+      .chat-mobile-controls-wrapper .chat-controls-dropdown .chat-controls {
+        display: grid;
+        grid-template-columns: minmax(240px, 1fr) minmax(300px, 1.3fr);
+        gap: 10px 12px;
+        align-items: start;
+      }
+
+      .chat-mobile-controls-wrapper .chat-controls-dropdown .chat-controls__session {
+        grid-column: 1;
+      }
+
+      .chat-mobile-controls-wrapper .chat-controls-dropdown .chat-controls__thinking-select {
+        grid-column: 1;
+      }
+
+      .chat-mobile-controls-wrapper .chat-controls-dropdown .chat-controls__thinking {
+        grid-column: 2;
+        grid-row: 1 / span 2;
+        align-self: stretch;
+        align-content: start;
+      }
+    }
+  }
+
   .content {
     padding: 4px 4px 16px;
     gap: 12px;
@@ -548,7 +631,7 @@
   }
 
   .agent-chat__input {
-    margin: 0 8px 10px;
+    margin: 0 8px max(10px, calc(10px + env(safe-area-inset-bottom)));
   }
 
   .agent-chat__toolbar {
