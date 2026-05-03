@@ -1388,9 +1388,10 @@ function renderGroupedMessage(
       : "Tool output";
 
   const hasActions = canCopyMarkdown || canExpand;
+  const reserveActionSpace = hasActions && !isToolMessage;
 
   return html`
-    <div class="${bubbleClasses}">
+    <div class="${bubbleClasses} ${reserveActionSpace ? "chat-bubble--has-actions" : ""}">
       ${renderReplyPill(normalizedMessage.replyTarget)}
       ${hasActions
         ? html`<div class="chat-bubble-actions">
