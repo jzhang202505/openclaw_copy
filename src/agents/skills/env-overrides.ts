@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeResolvedSecretInputString } from "../../config/types.secrets.js";
+import { normalizeSecretInputString } from "../../config/types.secrets.js";
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
@@ -177,11 +177,12 @@ function applySkillConfigEnvOverrides(params: {
     (process.env[normalizedPrimaryEnv] === undefined ||
       activeSkillEnvEntries.has(normalizedPrimaryEnv));
   if (canInjectPrimaryEnv && !pendingOverrides[normalizedPrimaryEnv]) {
-    const resolvedApiKey =
-      normalizeResolvedSecretInputString({
-        value: skillConfig.apiKey,
-        path: `skills.entries.${skillKey}.apiKey`,
-      }) ?? "";
+    // Use the non-throwing variant: lane-task processor calls applySkillConfigEnvOverrides()
+    // before the gateway runtime snapshot is threaded into context. The throwing
+    // normalizeResolvedSecretInputString() would reject every raw exec/op SecretRef, breaking
+    // every chat turn for any user with `apiKey: { source: "exec", provider: "op-*" }`.
+    // Resolution is deferred to actual skill invocation, where the snapshot IS available.
+    const resolvedApiKey = normalizeSecretInputString(skillConfig.apiKey) ?? "";
     if (resolvedApiKey) {
       pendingOverrides[normalizedPrimaryEnv] = resolvedApiKey;
     }

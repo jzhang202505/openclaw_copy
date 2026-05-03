@@ -1,7 +1,7 @@
 import {
   hasConfiguredSecretInput,
   normalizeEnvSecretInputString,
-  normalizeResolvedSecretInputString,
+  normalizeSecretInputString,
   resolveSecretInputRef,
 } from "./secret-input-utils.js";
 
@@ -20,8 +20,9 @@ export function resolveMemorySecretInputString(params: {
       return envValue;
     }
   }
-  return normalizeResolvedSecretInputString({
-    value: params.value,
-    path: params.path,
-  });
+  // Non-throwing path: voyage memory_search calls hit this BEFORE the gateway runtime
+  // snapshot is threaded in. Throwing on raw exec/op SecretRefs (e.g. op-voyage) caused
+  // every memory_search to fail and the agent to fall back to direct wiki file reads,
+  // accidentally surfacing absolute paths in answers. Defer resolution to call time.
+  return normalizeSecretInputString(params.value);
 }

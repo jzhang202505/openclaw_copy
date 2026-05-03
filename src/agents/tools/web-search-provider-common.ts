@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeResolvedSecretInputString } from "../../config/types.secrets.js";
+import { normalizeSecretInputString } from "../../config/types.secrets.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { normalizeLowercaseStringOrEmpty } from "../../shared/string-coerce.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
@@ -68,8 +68,12 @@ export function resolveSearchCount(value: unknown, fallback: number): number {
   return clamped;
 }
 
-export function readConfiguredSecretString(value: unknown, path: string): string | undefined {
-  return normalizeSecretInput(normalizeResolvedSecretInputString({ value, path })) || undefined;
+export function readConfiguredSecretString(value: unknown, _path: string): string | undefined {
+  // Same SecretRef-bug class as src/agents/skills/env-overrides.ts: this runs at plugin
+  // config-validation time, BEFORE the gateway runtime snapshot is threaded in. Throwing
+  // here on raw exec/op SecretRefs broke every web_search call (Brave, etc.). Defer to the
+  // non-throwing normalizer; resolution happens at actual call time when the snapshot exists.
+  return normalizeSecretInput(normalizeSecretInputString(value)) || undefined;
 }
 
 export function readProviderEnvValue(envVars: string[]): string | undefined {

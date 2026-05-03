@@ -8,7 +8,7 @@ import { resolveEnvApiKey } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { normalizeProviderId } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   hasConfiguredSecretInput,
-  normalizeResolvedSecretInputString,
+  normalizeSecretInputString,
 } from "openclaw/plugin-sdk/secret-input";
 import {
   fetchWithSsrFGuard,
@@ -143,10 +143,11 @@ function resolveMemorySecretInputString(params: {
   if (!hasConfiguredSecretInput(params.value)) {
     return undefined;
   }
-  return normalizeResolvedSecretInputString({
-    value: params.value,
-    path: params.path,
-  });
+  // Non-throwing variant: this runs from the embedding provider before the gateway
+  // runtime snapshot is available. Throwing on raw exec/op SecretRefs caused
+  // memory_search to fail for any user with `agents.*.memorySearch.remote.apiKey` as
+  // a SecretRef. Resolution is deferred to call time when the snapshot exists.
+  return normalizeSecretInputString(params.value);
 }
 
 type OllamaEmbeddingBaseUrlOrigin = "remote-config" | "provider-config" | "default";
