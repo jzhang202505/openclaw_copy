@@ -272,6 +272,12 @@ config instructions on `thread/start` and `thread/resume`. This keeps
 `SOUL.md` and related workspace persona/profile context visible without
 duplicating `AGENTS.md`.
 
+When `SOUL.md` is present, the harness also forwards a bounded persona excerpt
+through Codex developer instructions. That gives the native Codex runtime the
+same voice and posture guidance earlier in the prompt stack while still treating
+the file as user-editable persona context, not as authority for tools, security,
+repository rules, or instruction priority.
+
 ## Add Codex alongside other models
 
 Do not set `agentRuntime.id: "codex"` globally if the same agent should freely switch

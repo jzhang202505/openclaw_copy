@@ -724,7 +724,10 @@ describe("runCodexAppServerAttempt", () => {
     await run;
 
     const threadStart = harness.requests.find((request) => request.method === "thread/start");
-    const config = (threadStart?.params as { config?: { instructions?: string } }).config;
+    const threadStartParams = threadStart?.params as
+      | { config?: { instructions?: string }; developerInstructions?: string }
+      | undefined;
+    const config = threadStartParams?.config;
     expect(config).toEqual(
       expect.objectContaining({
         instructions: expect.stringContaining("Soul voice goes here."),
@@ -732,6 +735,9 @@ describe("runCodexAppServerAttempt", () => {
     );
     expect(config?.instructions).toContain("Codex loads AGENTS.md natively");
     expect(config?.instructions).not.toContain("Follow AGENTS guidance.");
+    expect(threadStartParams?.developerInstructions).toContain("SOUL.md Persona Excerpt");
+    expect(threadStartParams?.developerInstructions).toContain("Soul voice goes here.");
+    expect(threadStartParams?.developerInstructions).not.toContain("Follow AGENTS guidance.");
   });
 
   it("fires llm_input, llm_output, and agent_end hooks for codex turns", async () => {
