@@ -265,18 +265,20 @@ does not write synthetic Codex project-doc files or depend on Codex fallback
 filenames for persona files, because Codex fallbacks only apply when
 `AGENTS.md` is missing.
 
-For OpenClaw workspace parity, the Codex harness resolves the other bootstrap
-files (`SOUL.md`, `TOOLS.md`, `IDENTITY.md`, `USER.md`, `HEARTBEAT.md`,
-`BOOTSTRAP.md`, and `MEMORY.md` when present) and forwards them through Codex
-config instructions on `thread/start` and `thread/resume`. This keeps
-`SOUL.md` and related workspace persona/profile context visible without
-duplicating `AGENTS.md`.
+For OpenClaw workspace parity, the Codex harness resolves the available
+bootstrap files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `IDENTITY.md`, `USER.md`,
+`HEARTBEAT.md`, `BOOTSTRAP.md`, and `MEMORY.md` when present) and mirrors the
+non-missing files into Codex developer instructions on `thread/start` and
+`thread/resume`. This gives the native Codex runtime the same workspace
+bootstrap context earlier in the prompt stack while still treating those files
+as user-editable context, not as authority for tools, security, repository
+rules, or instruction priority.
 
-When `SOUL.md` is present, the harness also forwards a bounded persona excerpt
-through Codex developer instructions. That gives the native Codex runtime the
-same voice and posture guidance earlier in the prompt stack while still treating
-the file as user-editable persona context, not as authority for tools, security,
-repository rules, or instruction priority.
+The harness also forwards the non-`AGENTS.md` bootstrap files through Codex
+config instructions for continuity with Codex's project context surface.
+`AGENTS.md` is omitted from config instructions because Codex already loads it
+natively; it is still mirrored in developer instructions so the OpenClaw
+bootstrap lane is complete.
 
 ## Add Codex alongside other models
 

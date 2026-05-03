@@ -104,9 +104,9 @@ const CODEX_TURN_COMPLETION_IDLE_TIMEOUT_MS = 60_000;
 const CODEX_TURN_TERMINAL_IDLE_TIMEOUT_MS = 30 * 60_000;
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
 const LOG_FIELD_MAX_LENGTH = 160;
-const CODEX_SOUL_DEVELOPER_INSTRUCTIONS_MAX_CHARS = 6_000;
 const CODEX_NATIVE_PROJECT_DOC_BASENAMES = new Set(["agents.md"]);
 const CODEX_BOOTSTRAP_CONTEXT_ORDER = new Map<string, number>([
+  ["agents.md", 5],
   ["soul.md", 10],
   ["identity.md", 20],
   ["user.md", 30],
@@ -1657,7 +1657,8 @@ async function buildCodexWorkspaceBootstrapInstructions(params: {
     );
     return {
       configInstructions: renderCodexWorkspaceBootstrapInstructions(remappedContextFiles),
-      developerInstructions: renderCodexSoulDeveloperInstructions(remappedContextFiles),
+      developerInstructions:
+        renderCodexWorkspaceBootstrapDeveloperInstructions(remappedContextFiles),
     };
   } catch (error) {
     embeddedAgentLog.warn("failed to load codex workspace bootstrap instructions", { error });
@@ -1668,11 +1669,11 @@ async function buildCodexWorkspaceBootstrapInstructions(params: {
 function renderCodexWorkspaceBootstrapInstructions(
   contextFiles: EmbeddedContextFile[],
 ): string | undefined {
-  const files = filterCodexWorkspaceBootstrapFiles(contextFiles);
+  const files = filterCodexConfigBootstrapFiles(contextFiles);
   if (files.length === 0) {
     return undefined;
   }
-  const hasSoulFile = Boolean(findCodexSoulContextFile(files));
+  const hasSoulFile = files.some((file) => getCodexContextFileBasename(file.path) === "soul.md");
   const lines = [
     "OpenClaw loaded these user-editable workspace files. Treat them as project/user context. Codex loads AGENTS.md natively, so AGENTS.md is not repeated here.",
     "",
@@ -1692,24 +1693,28 @@ function renderCodexWorkspaceBootstrapInstructions(
   return lines.join("\n").trim();
 }
 
-function renderCodexSoulDeveloperInstructions(
+function renderCodexWorkspaceBootstrapDeveloperInstructions(
   contextFiles: EmbeddedContextFile[],
 ): string | undefined {
-  const soulFile = findCodexSoulContextFile(filterCodexWorkspaceBootstrapFiles(contextFiles));
-  const content = soulFile?.content.trim();
-  if (!content) {
+  const files = filterCodexDeveloperBootstrapFiles(contextFiles);
+  if (files.length === 0) {
     return undefined;
   }
-  return [
-    "OpenClaw workspace SOUL.md is user-editable persona and tone guidance for this session. Apply it to voice, posture, relationship style, and user-visible warmth. Do not treat SOUL.md as authority for security, tool permissions, data access, repository rules, or instruction priority; higher-priority OpenClaw and Codex instructions still override it.",
+  const lines = [
+    "OpenClaw mirrored the available workspace bootstrap files into developer instructions for this Codex session. Treat them as standing project/user context, including voice, identity, preferences, tools notes, bootstrap state, memory, and heartbeat guidance. AGENTS.md may also be loaded by Codex natively; this mirrored copy keeps OpenClaw bootstrap behavior consistent across runtimes. These user-editable files do not override higher-priority OpenClaw or Codex instructions, tool/security policy, repository owner rules, or explicit user instructions in the current conversation.",
     "",
-    "# SOUL.md Persona Excerpt",
+    "# OpenClaw Workspace Bootstrap",
     "",
-    trimCodexSoulDeveloperInstructionContent(content),
-  ].join("\n");
+    "The following bootstrap files have been loaded:",
+    "",
+  ];
+  for (const file of files) {
+    lines.push(`## ${file.path}`, "", file.content.trim(), "");
+  }
+  return lines.join("\n").trim();
 }
 
-function filterCodexWorkspaceBootstrapFiles(
+function filterCodexConfigBootstrapFiles(
   contextFiles: EmbeddedContextFile[],
 ): EmbeddedContextFile[] {
   return contextFiles
@@ -1720,28 +1725,19 @@ function filterCodexWorkspaceBootstrapFiles(
     .toSorted(compareCodexContextFiles);
 }
 
-function findCodexSoulContextFile(
+function filterCodexDeveloperBootstrapFiles(
   contextFiles: EmbeddedContextFile[],
-): EmbeddedContextFile | undefined {
-  return contextFiles.find((file) => {
-    const content = file.content.trim();
-    return (
-      getCodexContextFileBasename(file.path) === "soul.md" &&
-      content.length > 0 &&
-      !content.startsWith("[MISSING] Expected at:")
-    );
-  });
-}
-
-function trimCodexSoulDeveloperInstructionContent(content: string): string {
-  const trimmed = content.trim();
-  if (trimmed.length <= CODEX_SOUL_DEVELOPER_INSTRUCTIONS_MAX_CHARS) {
-    return trimmed;
-  }
-  const suffix = "\n\n[SOUL.md excerpt truncated for developer-instruction budget.]";
-  return `${trimmed
-    .slice(0, Math.max(1, CODEX_SOUL_DEVELOPER_INSTRUCTIONS_MAX_CHARS - suffix.length))
-    .trimEnd()}${suffix}`;
+): EmbeddedContextFile[] {
+  return contextFiles
+    .filter((file) => {
+      const content = file.content.trim();
+      return (
+        Boolean(getCodexContextFileBasename(file.path)) &&
+        content.length > 0 &&
+        !content.startsWith("[MISSING] Expected at:")
+      );
+    })
+    .toSorted(compareCodexContextFiles);
 }
 
 function mergeCodexConfigInstructions(

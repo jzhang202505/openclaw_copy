@@ -709,12 +709,14 @@ describe("runCodexAppServerAttempt", () => {
     );
   });
 
-  it("passes OpenClaw bootstrap files through Codex config instructions", async () => {
+  it("passes OpenClaw bootstrap files through Codex config and developer instructions", async () => {
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
     await fs.mkdir(workspaceDir, { recursive: true });
     await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Follow AGENTS guidance.");
     await fs.writeFile(path.join(workspaceDir, "SOUL.md"), "Soul voice goes here.");
+    await fs.writeFile(path.join(workspaceDir, "USER.md"), "User preferences go here.");
+    await fs.writeFile(path.join(workspaceDir, "TOOLS.md"), "Tool notes go here.");
     const harness = createStartedThreadHarness();
 
     const run = runCodexAppServerAttempt(createParams(sessionFile, workspaceDir));
@@ -735,9 +737,11 @@ describe("runCodexAppServerAttempt", () => {
     );
     expect(config?.instructions).toContain("Codex loads AGENTS.md natively");
     expect(config?.instructions).not.toContain("Follow AGENTS guidance.");
-    expect(threadStartParams?.developerInstructions).toContain("SOUL.md Persona Excerpt");
+    expect(threadStartParams?.developerInstructions).toContain("OpenClaw Workspace Bootstrap");
+    expect(threadStartParams?.developerInstructions).toContain("Follow AGENTS guidance.");
     expect(threadStartParams?.developerInstructions).toContain("Soul voice goes here.");
-    expect(threadStartParams?.developerInstructions).not.toContain("Follow AGENTS guidance.");
+    expect(threadStartParams?.developerInstructions).toContain("User preferences go here.");
+    expect(threadStartParams?.developerInstructions).toContain("Tool notes go here.");
   });
 
   it("fires llm_input, llm_output, and agent_end hooks for codex turns", async () => {
