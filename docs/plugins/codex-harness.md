@@ -267,18 +267,17 @@ filenames for persona files, because Codex fallbacks only apply when
 
 For OpenClaw workspace parity, the Codex harness resolves the available
 bootstrap files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `IDENTITY.md`, `USER.md`,
-`HEARTBEAT.md`, `BOOTSTRAP.md`, and `MEMORY.md` when present) and mirrors the
+`HEARTBEAT.md`, `BOOTSTRAP.md`, and `MEMORY.md` when present) and injects the
 non-missing files into Codex developer instructions on `thread/start` and
-`thread/resume`. This gives the native Codex runtime the same workspace
-bootstrap context earlier in the prompt stack while still treating those files
-as user-editable context, not as authority for tools, security, repository
-rules, or instruction priority.
+`thread/resume`. Developer instructions are the highest-signal app-server lane
+OpenClaw controls below the native Codex/system contract, so bootstrap context
+is injected there once instead of being duplicated through Codex config
+instructions.
 
-The harness also forwards the non-`AGENTS.md` bootstrap files through Codex
-config instructions for continuity with Codex's project context surface.
-`AGENTS.md` is omitted from config instructions because Codex already loads it
-natively; it is still mirrored in developer instructions so the OpenClaw
-bootstrap lane is complete.
+The injected bootstrap remains user-editable workspace context. It does not
+override higher-priority OpenClaw or Codex instructions, tool/security policy,
+repository owner rules, or explicit user instructions in the current
+conversation.
 
 ## Add Codex alongside other models
 

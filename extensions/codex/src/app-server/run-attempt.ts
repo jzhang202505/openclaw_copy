@@ -104,7 +104,6 @@ const CODEX_TURN_COMPLETION_IDLE_TIMEOUT_MS = 60_000;
 const CODEX_TURN_TERMINAL_IDLE_TIMEOUT_MS = 30 * 60_000;
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
 const LOG_FIELD_MAX_LENGTH = 160;
-const CODEX_NATIVE_PROJECT_DOC_BASENAMES = new Set(["agents.md"]);
 const CODEX_BOOTSTRAP_CONTEXT_ORDER = new Map<string, number>([
   ["agents.md", 5],
   ["soul.md", 10],
@@ -489,7 +488,7 @@ export async function runCodexAppServerAttempt(
   });
   developerInstructions = joinPresentSections(
     developerInstructions,
-    workspaceBootstrapInstructions.developerInstructions,
+    workspaceBootstrapInstructions,
   );
   const promptBuild = await resolveAgentHarnessBeforePromptBuildResult({
     prompt: promptText,
@@ -531,10 +530,7 @@ export async function runCodexAppServerAttempt(
       : options.nativeHookRelay?.enabled === false
         ? buildCodexNativeHookRelayDisabledConfig()
         : undefined;
-    const threadConfig = mergeCodexConfigInstructions(
-      nativeHookRelayConfig,
-      workspaceBootstrapInstructions.configInstructions,
-    );
+    const threadConfig = nativeHookRelayConfig;
     ({ client, thread } = await withCodexStartupTimeout({
       timeoutMs: params.timeoutMs,
       timeoutFloorMs: options.startupTimeoutFloorMs,
@@ -1633,10 +1629,7 @@ async function buildCodexWorkspaceBootstrapInstructions(params: {
   effectiveWorkspace: string;
   sessionKey: string;
   sessionAgentId: string;
-}): Promise<{
-  configInstructions?: string;
-  developerInstructions?: string;
-}> {
+}): Promise<string | undefined> {
   try {
     const { contextFiles } = await resolveBootstrapContextForRun({
       workspaceDir: params.resolvedWorkspace,
@@ -1655,42 +1648,11 @@ async function buildCodexWorkspaceBootstrapInstructions(params: {
         targetWorkspaceDir: params.effectiveWorkspace,
       }),
     );
-    return {
-      configInstructions: renderCodexWorkspaceBootstrapInstructions(remappedContextFiles),
-      developerInstructions:
-        renderCodexWorkspaceBootstrapDeveloperInstructions(remappedContextFiles),
-    };
+    return renderCodexWorkspaceBootstrapDeveloperInstructions(remappedContextFiles);
   } catch (error) {
     embeddedAgentLog.warn("failed to load codex workspace bootstrap instructions", { error });
-    return {};
-  }
-}
-
-function renderCodexWorkspaceBootstrapInstructions(
-  contextFiles: EmbeddedContextFile[],
-): string | undefined {
-  const files = filterCodexConfigBootstrapFiles(contextFiles);
-  if (files.length === 0) {
     return undefined;
   }
-  const hasSoulFile = files.some((file) => getCodexContextFileBasename(file.path) === "soul.md");
-  const lines = [
-    "OpenClaw loaded these user-editable workspace files. Treat them as project/user context. Codex loads AGENTS.md natively, so AGENTS.md is not repeated here.",
-    "",
-    "# Project Context",
-    "",
-    "The following project context files have been loaded:",
-  ];
-  if (hasSoulFile) {
-    lines.push(
-      "If SOUL.md is present, embody its persona and tone. Avoid stiff, generic replies; follow its guidance unless higher-priority instructions override it.",
-    );
-  }
-  lines.push("");
-  for (const file of files) {
-    lines.push(`## ${file.path}`, "", file.content, "");
-  }
-  return lines.join("\n").trim();
 }
 
 function renderCodexWorkspaceBootstrapDeveloperInstructions(
@@ -1701,7 +1663,7 @@ function renderCodexWorkspaceBootstrapDeveloperInstructions(
     return undefined;
   }
   const lines = [
-    "OpenClaw mirrored the available workspace bootstrap files into developer instructions for this Codex session. Treat them as standing project/user context, including voice, identity, preferences, tools notes, bootstrap state, memory, and heartbeat guidance. AGENTS.md may also be loaded by Codex natively; this mirrored copy keeps OpenClaw bootstrap behavior consistent across runtimes. These user-editable files do not override higher-priority OpenClaw or Codex instructions, tool/security policy, repository owner rules, or explicit user instructions in the current conversation.",
+    "OpenClaw injected the available workspace bootstrap files into developer instructions for this Codex session. Treat them as standing project/user context, including voice, identity, preferences, tools notes, bootstrap state, memory, and heartbeat guidance. These user-editable files do not override higher-priority OpenClaw or Codex instructions, tool/security policy, repository owner rules, or explicit user instructions in the current conversation.",
     "",
     "# OpenClaw Workspace Bootstrap",
     "",
@@ -1712,17 +1674,6 @@ function renderCodexWorkspaceBootstrapDeveloperInstructions(
     lines.push(`## ${file.path}`, "", file.content.trim(), "");
   }
   return lines.join("\n").trim();
-}
-
-function filterCodexConfigBootstrapFiles(
-  contextFiles: EmbeddedContextFile[],
-): EmbeddedContextFile[] {
-  return contextFiles
-    .filter((file) => {
-      const baseName = getCodexContextFileBasename(file.path);
-      return baseName && !CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName);
-    })
-    .toSorted(compareCodexContextFiles);
 }
 
 function filterCodexDeveloperBootstrapFiles(
@@ -1738,20 +1689,6 @@ function filterCodexDeveloperBootstrapFiles(
       );
     })
     .toSorted(compareCodexContextFiles);
-}
-
-function mergeCodexConfigInstructions(
-  config: JsonObject | undefined,
-  instructions: string | undefined,
-): JsonObject | undefined {
-  if (!instructions?.trim()) {
-    return config;
-  }
-  const merged: JsonObject = { ...config };
-  const existingInstructions =
-    typeof merged.instructions === "string" ? merged.instructions.trim() : undefined;
-  merged.instructions = joinPresentSections(existingInstructions, instructions);
-  return merged;
 }
 
 function remapCodexContextFilePath(params: {

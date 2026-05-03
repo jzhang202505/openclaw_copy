@@ -709,7 +709,7 @@ describe("runCodexAppServerAttempt", () => {
     );
   });
 
-  it("passes OpenClaw bootstrap files through Codex config and developer instructions", async () => {
+  it("passes OpenClaw bootstrap files through Codex developer instructions only", async () => {
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
     await fs.mkdir(workspaceDir, { recursive: true });
@@ -730,13 +730,7 @@ describe("runCodexAppServerAttempt", () => {
       | { config?: { instructions?: string }; developerInstructions?: string }
       | undefined;
     const config = threadStartParams?.config;
-    expect(config).toEqual(
-      expect.objectContaining({
-        instructions: expect.stringContaining("Soul voice goes here."),
-      }),
-    );
-    expect(config?.instructions).toContain("Codex loads AGENTS.md natively");
-    expect(config?.instructions).not.toContain("Follow AGENTS guidance.");
+    expect(config?.instructions).toBeUndefined();
     expect(threadStartParams?.developerInstructions).toContain("OpenClaw Workspace Bootstrap");
     expect(threadStartParams?.developerInstructions).toContain("Follow AGENTS guidance.");
     expect(threadStartParams?.developerInstructions).toContain("Soul voice goes here.");
