@@ -100,7 +100,7 @@ export async function startGatewayEarlyRuntime(params: {
       cronStorePath: resolveCronStorePath(params.cfgAtStart.cron?.store),
       cronRuntimeAuthoritative: true,
     });
-    startTaskRegistryMaintenance();
+    startTaskRegistryMaintenance(params.cfgAtStart);
   }
 
   const skillsChangeUnsub = params.minimalTestGateway
