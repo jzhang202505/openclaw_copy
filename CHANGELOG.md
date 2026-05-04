@@ -11,6 +11,7 @@ Docs: https://docs.openclaw.ai
 
 ### Changes
 
+- Plugin SDK: re-export `StatusSummary`, `SessionStatus`, and `HeartbeatStatus` from `openclaw/plugin-sdk/command-status` so plugins consuming gateway status RPCs (or formatting `/status` output) can bind against the canonical host shape rather than redeclare the type and silently drift on host upgrades. Refs #76759. Thanks @lonexreb.
 - Control UI/header: show the active agent name in dashboard breadcrumbs without adding the current session key, keeping non-chat views oriented without crowding the topbar.
 - Control UI/cron: make the New Job sidebar collapsible so the jobs list can reclaim space while keeping the form one click away. Thanks @BunsDev.
 - Gateway/startup: keep model-catalog test helpers, run-session lookup code, QR pairing helpers, and TypeBox memory-tool schema construction out of hot startup import paths, reducing default gateway benchmark plugin-load and memory pressure.
