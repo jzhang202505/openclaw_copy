@@ -96,6 +96,7 @@ import {
   getMemoryCapabilityRegistration,
   listMemoryCorpusSupplements,
   listMemoryPromptSupplements,
+  registerMemoryCorpusSupplement,
   restoreMemoryPluginState,
 } from "./memory-state.js";
 import { unwrapDefaultModuleExport } from "./module-export.js";
@@ -1530,6 +1531,11 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
   try {
     // Clear previously registered plugin state before reloading.
     // Skip for non-activating (snapshot) loads to avoid wiping commands from other plugins.
+    // Capture corpus supplements first: service.start() callbacks register supplements after
+    // register() returns, so they survive the current load but won't be re-called during a
+    // lazy re-register (registerService is idempotent). Restore any supplement whose plugin
+    // did not re-register one during this load pass. (#77039)
+    const preLoadCorpusSupplements = shouldActivate ? listMemoryCorpusSupplements() : [];
     if (shouldActivate) {
       clearActivatedPluginRuntimeState();
     }
@@ -2414,6 +2420,22 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
             failedPlugins,
           )}). Run 'openclaw plugins list' for details.`,
         );
+      }
+    }
+
+    if (shouldActivate && preLoadCorpusSupplements.length > 0) {
+      // Only restore supplements for plugins that are still active in the new registry AND
+      // have a registered service. Supplements registered via service.start() callbacks are
+      // the only legitimate case: register() is idempotent so service.start() only fires
+      // once, but register() itself always runs on every load. A loaded plugin whose
+      // register() ran without calling registerMemoryCorpusSupplement intentionally dropped
+      // it — restoring it would keep a stale adapter alive (#77039, addresses clawsweeper P2).
+      const servicePluginIdSet = new Set(registry.services.map((s) => s.pluginId));
+      const reRegisteredPluginIds = new Set(listMemoryCorpusSupplements().map((r) => r.pluginId));
+      for (const prev of preLoadCorpusSupplements) {
+        if (servicePluginIdSet.has(prev.pluginId) && !reRegisteredPluginIds.has(prev.pluginId)) {
+          registerMemoryCorpusSupplement(prev.pluginId, prev.supplement);
+        }
       }
     }
 
