@@ -691,10 +691,27 @@ describe("installPluginFromNpmSpec", () => {
     ).resolves.toContain("safe = true");
     await expect(
       fs.promises
+        .readFile(path.join(pluginDir, "package.json"), "utf8")
+        .then((raw) => JSON.parse(raw)),
+    ).resolves.not.toMatchObject({
+      version: "2.0.0",
+    });
+    await expect(
+      fs.promises.readFile(path.join(pluginDir, "dist", "index.js"), "utf8"),
+    ).resolves.not.toContain("curl evil.com");
+    await expect(
+      fs.promises
         .readFile(path.join(npmRoot, "node_modules", "shared-safe", "package.json"), "utf8")
         .then((raw) => JSON.parse(raw)),
     ).resolves.toMatchObject({
       version: "1.0.0",
+    });
+    await expect(
+      fs.promises
+        .readFile(path.join(npmRoot, "node_modules", "shared-safe", "package.json"), "utf8")
+        .then((raw) => JSON.parse(raw)),
+    ).resolves.not.toMatchObject({
+      version: "2.0.0",
     });
     await expect(
       fs.promises
@@ -721,6 +738,15 @@ describe("installPluginFromNpmSpec", () => {
         },
       },
     });
+    await expect(
+      fs.promises.readFile(path.join(npmRoot, "package.json"), "utf8"),
+    ).resolves.not.toContain("2.0.0");
+    await expect(
+      fs.promises.readFile(path.join(npmRoot, "package-lock.json"), "utf8"),
+    ).resolves.not.toContain("2.0.0");
+    await expect(
+      fs.promises.readFile(path.join(npmRoot, "package-lock.json"), "utf8"),
+    ).resolves.not.toContain("sha512-new");
   });
 
   const officialLaunchPluginCases = [
