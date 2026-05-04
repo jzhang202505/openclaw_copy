@@ -45,6 +45,7 @@ Docs: https://docs.openclaw.ai
 - Plugin SDK: add plugin-owned `SessionEntry` slot projection and scoped trusted-policy session extension reads. (#75609; replaces part of #73384/#74483) Thanks @100yenadmin.
 
 ### Fixes
+- WhatsApp: suppress reasoning at pipeline level via onReasoningStream no-op. Refs #74886. (#75258) Thanks @ThiagoCAltoe.
 
 - fix(qqbot): keep private commands off framework surface [AI]. (#77212) Thanks @pgondhi987.
 - Memory/wiki: preserve representation from both corpora in `corpus=all` searches while backfilling unused result capacity, so memory hits are not starved by numerically higher wiki integer scores. Fixes #77337. Thanks @hclsys.
