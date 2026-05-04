@@ -63,6 +63,7 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Media/image: when `optimizeImageToJpeg` exhausts every resize attempt because the optional `sharp` native dependency is missing, surface a clear "Image optimization requires the optional `sharp` native dependency" hint with the install command instead of the generic `Failed to optimize image` error tail, so operators on hosts where the global install skipped the native build know exactly what to install. Refs #73148 (diagnostic improvement; broader sharp packaging/runtime-deps work tracked separately). Thanks @lonexreb.
 - fix: harden backend message action gateway routing [AI]. (#76374) Thanks @pgondhi987.
 - Gate QQBot streaming command auth [AI]. (#76375) Thanks @pgondhi987.
 - Plugins/install: suppress dangerous-pattern scanner warnings for trusted official OpenClaw npm installs, so installing `@openclaw/discord` no longer prints credential-harvesting warnings for the official package.
