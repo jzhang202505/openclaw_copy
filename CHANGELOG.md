@@ -63,6 +63,7 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Control UI/iOS PWA: reserve `env(safe-area-inset-bottom)` room on the sticky chat compose so the input toolbar (send, voice, attachment, +, download) is no longer clipped behind the home indicator when the Control UI is launched as a `display: standalone` Home Screen PWA on iOS. Regular Safari behavior is unchanged because the inset resolves to 0 there. Fixes #76505. Thanks @lonexreb.
 - fix: harden backend message action gateway routing [AI]. (#76374) Thanks @pgondhi987.
 - Gate QQBot streaming command auth [AI]. (#76375) Thanks @pgondhi987.
 - Plugins/install: suppress dangerous-pattern scanner warnings for trusted official OpenClaw npm installs, so installing `@openclaw/discord` no longer prints credential-harvesting warnings for the official package.
