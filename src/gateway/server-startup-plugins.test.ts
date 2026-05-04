@@ -163,9 +163,11 @@ function createLog() {
 }
 
 function createDeferred() {
-  let resolve = () => {};
-  const promise = new Promise<void>((res) => {
-    resolve = res;
+  let resolve = (): void => {};
+  const promise = new Promise<undefined>((res) => {
+    resolve = () => {
+      res(undefined);
+    };
   });
   return { promise, resolve };
 }
