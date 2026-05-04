@@ -45,6 +45,8 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Agents/subagent: add bounded transient-error retry to sweep delete so gateway close(1006) during archive cleanup no longer silently drops the delete and leaves stale sessions. Also removes unused `deleteSubagentSessionForCleanup` import.
+- Agents/subagent: pin the readiness probe to admin scope instead of read scope so that subsequent write/admin lifecycle calls cannot fail with close(1008) scope-upgrade pairing errors.
 - Telegram: clean up tool-only draft previews after assistant message boundaries so transient `Surfacing...` tool-status bubbles do not linger when no matching final preview arrives. Thanks @BunsDev.
 - Cron: surface failed isolated-run diagnostics in `cron show`, status, and run history when requested tools are unavailable, so blocked cron runs report the actual tool-policy failure instead of a misleading green result. Fixes #75763. Thanks @RyanSandoval.
 - TUI/escape abort: track the in-flight runId after `chat.send` resolves so pressing Esc during the gap before the first gateway event aborts the run instead of repeatedly printing `no active run`. Fixes #1296. Thanks @Lukavyi and @romneyda.
