@@ -63,6 +63,7 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- CLI/capability: canonicalize `--model` against the resolved model catalog before local dispatch so case-mismatched provider/model refs (`anthropic/CLAUDE-OPUS-4-7`) resolve to their catalog id (`anthropic/claude-opus-4-7`) without tripping `Unknown model:` while preserving intentionally mixed-case canonical ids (`DeepSeek-R1`, `Qwen3-30B-A3B-6bit`) and auth-profile suffix casing (`@Work`). Fixes #73715. Thanks @lonexreb.
 - fix: harden backend message action gateway routing [AI]. (#76374) Thanks @pgondhi987.
 - Gate QQBot streaming command auth [AI]. (#76375) Thanks @pgondhi987.
 - Plugins/install: suppress dangerous-pattern scanner warnings for trusted official OpenClaw npm installs, so installing `@openclaw/discord` no longer prints credential-harvesting warnings for the official package.
