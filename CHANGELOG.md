@@ -11,6 +11,7 @@ Docs: https://docs.openclaw.ai
 ### Changes
 
 - Models/auth: add `openclaw models auth list [--provider <id>] [--json]` so users can inspect saved per-agent auth profiles without dumping secrets or hitting the old “too many arguments” path. Thanks @vincentkoc.
+- Docs/cli-backends: call out that `/think` and `/reasoning` directives are inert against CLI backends because OpenClaw spawns the underlying CLI with a fixed argv and does not rewrite that argv per request from the stored thinking level, so operators driving Anthropic Claude through `claude-cli` (subscription) understand why `/status` keeps showing a thinking level even though no thinking blocks ever arrive. Refs #77303. Thanks @lonexreb.
 - Control UI/header: show the active agent name in dashboard breadcrumbs without adding the current session key, keeping non-chat views oriented without crowding the topbar.
 - Control UI/cron: make the New Job sidebar collapsible so the jobs list can reclaim space while keeping the form one click away. Thanks @BunsDev.
 - Gateway/startup: keep model-catalog test helpers, run-session lookup code, QR pairing helpers, and TypeBox memory-tool schema construction out of hot startup import paths, reducing default gateway benchmark plugin-load and memory pressure.
