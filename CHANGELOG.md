@@ -46,6 +46,8 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Plugins/discovery: scope the new fs.existsSync memoization to a per-scan cache so a false miss during one plugin scan no longer leaks into later plugin discovery passes once skills/.cursor/rules/SDK marker files are created in the same Node process. (#76350) Thanks @ottodeng.
+- Plugins/externalization: pin beta-only official launch packages for ACPX, Google Chat, and LINE to explicit npm beta specs so catalog-driven installs do not trip the prerelease safety guard while npm `latest` still points at beta. Thanks @vincentkoc.
 - fix(gateway): clamp unbound websocket auth scopes [AI]. (#77413) Thanks @pgondhi987.
 - Gate zalouser startup name matching [AI]. (#77411) Thanks @pgondhi987.
 - fix(device-pair): require pairing scope for pair command [AI]. (#76377) Thanks @pgondhi987.
