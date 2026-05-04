@@ -45,6 +45,7 @@ Docs: https://docs.openclaw.ai
 - Plugin SDK: add plugin-owned `SessionEntry` slot projection and scoped trusted-policy session extension reads. (#75609; replaces part of #73384/#74483) Thanks @100yenadmin.
 
 ### Fixes
+- iOS/chat: inline image resize now caps the longest edge (not just width) to 1600 px, strips EXIF/GPS/TIFF metadata, and flattens alpha to white before upload. Fixes #68524. Thanks @devicemanager.
 
 - fix(device-pair): require pairing scope for pair command [AI]. (#76377) Thanks @pgondhi987.
 - fix(qqbot): keep private commands off framework surface [AI]. (#77212) Thanks @pgondhi987.
