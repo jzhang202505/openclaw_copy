@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { resolveAcpxHomePath } from "./config.js";
 import type { ResolvedAcpxPluginConfig } from "./config.js";
 
 const CODEX_ACP_PACKAGE = "@zed-industries/codex-acp";
@@ -10,6 +11,7 @@ const CLAUDE_ACP_PACKAGE = "@agentclientprotocol/claude-agent-acp";
 const CLAUDE_ACP_PACKAGE_VERSION = "0.31.4";
 const CLAUDE_ACP_BIN = "claude-agent-acp";
 const RUN_CONFIGURED_COMMAND_SENTINEL = "--openclaw-run-configured";
+const OPENCLAW_ACPX_CODEX_HOME_ENV_VAR = "OPENCLAW_ACPX_CODEX_HOME";
 const requireFromHere = createRequire(import.meta.url);
 
 type PackageManifest = {
@@ -202,17 +204,27 @@ child.on("exit", (code, signal) => {
 `;
 }
 
-function buildCodexAcpWrapperScript(installedBinPath?: string): string {
+function buildCodexHomeEnvSetup(codexHomePath?: string): string {
+  const codexHomeDeclaration = codexHomePath
+    ? `const codexHome = ${quoteCommandPart(codexHomePath)};`
+    : `const codexHome = fileURLToPath(new URL("./codex-home/", import.meta.url));`;
+  return `${codexHomeDeclaration}
+const env = {
+  ...process.env,
+  CODEX_HOME: codexHome,
+};`;
+}
+
+function buildCodexAcpWrapperScript(params: {
+  installedBinPath?: string;
+  codexHomePath?: string;
+}): string {
   return buildAdapterWrapperScript({
     displayName: "Codex",
     packageSpec: `${CODEX_ACP_PACKAGE}@${CODEX_ACP_PACKAGE_RANGE}`,
     binName: CODEX_ACP_BIN,
-    installedBinPath,
-    envSetup: `const codexHome = fileURLToPath(new URL("./codex-home/", import.meta.url));
-const env = {
-  ...process.env,
-  CODEX_HOME: codexHome,
-};`,
+    installedBinPath: params.installedBinPath,
+    envSetup: buildCodexHomeEnvSetup(params.codexHomePath),
   });
 }
 
@@ -240,6 +252,22 @@ async function prepareIsolatedCodexHome(baseDir: string): Promise<string> {
   return codexHome;
 }
 
+function resolveEnvCodexHomeOverride(): string | undefined {
+  const envCodexHome = process.env[OPENCLAW_ACPX_CODEX_HOME_ENV_VAR]?.trim();
+  return envCodexHome ? resolveAcpxHomePath(envCodexHome) : undefined;
+}
+
+async function prepareCodexHome(params: {
+  baseDir: string;
+  explicitCodexHome?: string;
+}): Promise<string> {
+  if (params.explicitCodexHome) {
+    await fs.mkdir(params.explicitCodexHome, { recursive: true });
+    return params.explicitCodexHome;
+  }
+  return await prepareIsolatedCodexHome(params.baseDir);
+}
+
 async function makeGeneratedWrapperExecutableIfPossible(wrapperPath: string): Promise<void> {
   try {
     await fs.chmod(wrapperPath, 0o755);
@@ -248,12 +276,23 @@ async function makeGeneratedWrapperExecutableIfPossible(wrapperPath: string): Pr
   }
 }
 
-async function writeCodexAcpWrapper(baseDir: string, installedBinPath?: string): Promise<string> {
-  await fs.mkdir(baseDir, { recursive: true });
-  const wrapperPath = path.join(baseDir, "codex-acp-wrapper.mjs");
-  await fs.writeFile(wrapperPath, buildCodexAcpWrapperScript(installedBinPath), {
-    encoding: "utf8",
-  });
+async function writeCodexAcpWrapper(params: {
+  baseDir: string;
+  installedBinPath?: string;
+  codexHomePath?: string;
+}): Promise<string> {
+  await fs.mkdir(params.baseDir, { recursive: true });
+  const wrapperPath = path.join(params.baseDir, "codex-acp-wrapper.mjs");
+  await fs.writeFile(
+    wrapperPath,
+    buildCodexAcpWrapperScript({
+      installedBinPath: params.installedBinPath,
+      codexHomePath: params.codexHomePath,
+    }),
+    {
+      encoding: "utf8",
+    },
+  );
   await makeGeneratedWrapperExecutableIfPossible(wrapperPath);
   return wrapperPath;
 }
@@ -362,14 +401,22 @@ export async function prepareAcpxCodexAuthConfig(params: {
 }): Promise<ResolvedAcpxPluginConfig> {
   void params.logger;
   const codexBaseDir = path.join(params.stateDir, "acpx");
-  await prepareIsolatedCodexHome(codexBaseDir);
+  const explicitCodexHome = params.pluginConfig.codexHome ?? resolveEnvCodexHomeOverride();
+  const codexHome = await prepareCodexHome({
+    baseDir: codexBaseDir,
+    explicitCodexHome,
+  });
   const installedCodexBinPath = await (
     params.resolveInstalledCodexAcpBinPath ?? resolveInstalledCodexAcpBinPath
   )();
   const installedClaudeBinPath = await (
     params.resolveInstalledClaudeAcpBinPath ?? resolveInstalledClaudeAcpBinPath
   )();
-  const wrapperPath = await writeCodexAcpWrapper(codexBaseDir, installedCodexBinPath);
+  const wrapperPath = await writeCodexAcpWrapper({
+    baseDir: codexBaseDir,
+    installedBinPath: installedCodexBinPath,
+    codexHomePath: explicitCodexHome ? codexHome : undefined,
+  });
   const claudeWrapperPath = await writeClaudeAcpWrapper(codexBaseDir, installedClaudeBinPath);
   const configuredCodexCommand = params.pluginConfig.agents.codex;
   const configuredClaudeCommand = params.pluginConfig.agents.claude;
