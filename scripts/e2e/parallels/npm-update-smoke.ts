@@ -13,6 +13,7 @@ import {
   resolveHostIp,
   resolveLatestVersion,
   resolveProviderAuth,
+  resolveWindowsProviderAuth,
   run,
   say,
   startHostServer,
@@ -23,9 +24,9 @@ import {
   type Provider,
   type ProviderAuth,
 } from "./common.ts";
+import { runWindowsBackgroundPowerShell } from "./guest-transports.ts";
 import { linuxUpdateScript, macosUpdateScript, windowsUpdateScript } from "./npm-update-scripts.ts";
 import { ensureVmRunning, resolveUbuntuVmName } from "./parallels-vm.ts";
-import { encodePowerShell } from "./powershell.ts";
 
 interface NpmUpdateOptions {
   packageSpec: string;
@@ -39,9 +40,16 @@ interface NpmUpdateOptions {
 
 interface Job {
   done: boolean;
+  durationMs: number;
   label: string;
   logPath: string;
   promise: Promise<number>;
+  startedAt: number;
+}
+
+interface UpdateJobContext {
+  append(chunk: string | Uint8Array): void;
+  logPath: string;
 }
 
 interface NpmUpdateSummary {
@@ -54,6 +62,13 @@ interface NpmUpdateSummary {
   runDir: string;
   fresh: Record<Platform, string>;
   update: Record<Platform, { status: string; version: string }>;
+  timings: Array<{
+    durationMs: number;
+    label: string;
+    logPath: string;
+    phase: "fresh" | "update";
+    status: string;
+  }>;
 }
 
 const macosVm = "macOS Tahoe";
@@ -140,6 +155,7 @@ function platformRecord<T>(value: T): Record<Platform, T> {
 
 class NpmUpdateSmoke {
   private auth: ProviderAuth;
+  private windowsAuth: ProviderAuth;
   private runDir = "";
   private tgzDir = "";
   private latestVersion = "";
@@ -156,9 +172,15 @@ class NpmUpdateSmoke {
   private freshStatus = platformRecord("skip");
   private updateStatus = platformRecord("skip");
   private updateVersion = platformRecord("skip");
+  private timings: NpmUpdateSummary["timings"] = [];
 
   constructor(private options: NpmUpdateOptions) {
     this.auth = resolveProviderAuth({
+      apiKeyEnv: options.apiKeyEnv,
+      modelId: options.modelId,
+      provider: options.provider,
+    });
+    this.windowsAuth = resolveWindowsProviderAuth({
       apiKeyEnv: options.apiKeyEnv,
       modelId: options.modelId,
       provider: options.provider,
@@ -224,6 +246,7 @@ class NpmUpdateSmoke {
       const status = (await job.promise) === 0 ? "pass" : "fail";
       const platform = this.platformFromLabel(job.label);
       this.freshStatus[platform] = status;
+      this.recordTiming("fresh", job, status);
       if (status !== "pass") {
         this.dumpLogTail(job.logPath);
         die(`${job.label} fresh baseline failed`);
@@ -238,6 +261,7 @@ class NpmUpdateSmoke {
     env: NodeJS.ProcessEnv = {},
   ): Job {
     const logPath = path.join(this.runDir, `${platform}-fresh.log`);
+    const auth = this.authForPlatform(platform);
     const args = [
       "exec",
       "tsx",
@@ -247,9 +271,9 @@ class NpmUpdateSmoke {
       "--provider",
       this.options.provider,
       "--model",
-      this.auth.modelId,
+      auth.modelId,
       "--api-key-env",
-      this.auth.apiKeyEnv,
+      auth.apiKeyEnv,
       "--target-package-spec",
       this.packageSpec,
       "--json",
@@ -257,11 +281,14 @@ class NpmUpdateSmoke {
     ];
     const job: Job = {
       done: false,
+      durationMs: 0,
       label,
       logPath,
       promise: Promise.resolve(1),
+      startedAt: Date.now(),
     };
     job.promise = this.spawnLogged("pnpm", args, logPath, env).finally(() => {
+      job.durationMs = Date.now() - job.startedAt;
       job.done = true;
     });
     return job;
@@ -272,7 +299,6 @@ class NpmUpdateSmoke {
       this.artifact = await packOpenClaw({
         destination: this.tgzDir,
         requireControlUi: true,
-        stageRuntimeDeps: true,
       });
       this.server = await startHostServer({
         artifactPath: this.artifact.path,
@@ -295,15 +321,15 @@ class NpmUpdateSmoke {
     const jobs: Job[] = [];
     if (this.options.platforms.has("macos")) {
       ensureVmRunning(macosVm);
-      jobs.push(this.spawnUpdate("macOS", "macos", () => this.runMacosUpdate()));
+      jobs.push(this.spawnUpdate("macOS", "macos", (ctx) => this.runMacosUpdate(ctx)));
     }
     if (this.options.platforms.has("windows")) {
       ensureVmRunning(windowsVm);
-      jobs.push(this.spawnUpdate("Windows", "windows", () => this.runWindowsUpdate()));
+      jobs.push(this.spawnUpdate("Windows", "windows", (ctx) => this.runWindowsUpdate(ctx)));
     }
     if (this.options.platforms.has("linux")) {
       ensureVmRunning(this.linuxVm);
-      jobs.push(this.spawnUpdate("Linux", "linux", () => this.runLinuxUpdate()));
+      jobs.push(this.spawnUpdate("Linux", "linux", (ctx) => this.runLinuxUpdate(ctx)));
     }
     await this.monitorJobs("update", jobs);
     for (const job of jobs) {
@@ -311,6 +337,7 @@ class NpmUpdateSmoke {
       const status = (await job.promise) === 0 ? "pass" : "fail";
       this.updateStatus[platform] = status;
       this.updateVersion[platform] = await this.extractLastVersion(job.logPath);
+      this.recordTiming("update", job, status);
       if (status !== "pass") {
         this.dumpLogTail(job.logPath);
         die(`${job.label} update failed`);
@@ -318,17 +345,21 @@ class NpmUpdateSmoke {
     }
   }
 
-  private spawnUpdate(label: string, platform: Platform, fn: () => void): Job {
+  private spawnUpdate(
+    label: string,
+    platform: Platform,
+    fn: (ctx: UpdateJobContext) => Promise<void> | void,
+  ): Job {
     const logPath = path.join(this.runDir, `${platform}-update.log`);
     const job: Job = {
       done: false,
+      durationMs: 0,
       label,
       logPath,
       promise: Promise.resolve(1),
+      startedAt: Date.now(),
     };
     job.promise = (async () => {
-      const originalStdout = process.stdout.write.bind(process.stdout);
-      const originalStderr = process.stderr.write.bind(process.stderr);
       let log = "";
       const append = (chunk: string | Uint8Array): boolean => {
         const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
@@ -339,11 +370,7 @@ class NpmUpdateSmoke {
         append(`${label} update timed out after ${updateTimeoutSeconds}s\n`);
       }, updateTimeoutSeconds * 1000);
       try {
-        process.stdout.write = ((chunk: string | Uint8Array) =>
-          append(chunk)) as typeof process.stdout.write;
-        process.stderr.write = ((chunk: string | Uint8Array) =>
-          append(chunk)) as typeof process.stderr.write;
-        fn();
+        await fn({ append, logPath });
         await writeFile(logPath, log, "utf8");
         return 0;
       } catch (error) {
@@ -352,30 +379,29 @@ class NpmUpdateSmoke {
         return 1;
       } finally {
         clearTimeout(timeout);
-        process.stdout.write = originalStdout;
-        process.stderr.write = originalStderr;
       }
     })().finally(() => {
+      job.durationMs = Date.now() - job.startedAt;
       job.done = true;
     });
     return job;
   }
 
-  private runMacosUpdate(): void {
-    this.guestMacos(this.updateScript("macos"), updateTimeoutSeconds * 1000);
+  private async runMacosUpdate(ctx: UpdateJobContext): Promise<void> {
+    await this.guestMacos(this.updateScript("macos"), updateTimeoutSeconds * 1000, ctx);
   }
 
-  private runWindowsUpdate(): void {
-    this.guestWindows(this.updateScript("windows"), updateTimeoutSeconds * 1000);
+  private runWindowsUpdate(ctx: UpdateJobContext): Promise<void> {
+    return this.guestWindows(this.updateScript("windows"), updateTimeoutSeconds * 1000, ctx);
   }
 
-  private runLinuxUpdate(): void {
-    this.guestLinux(this.updateScript("linux"), updateTimeoutSeconds * 1000);
+  private async runLinuxUpdate(ctx: UpdateJobContext): Promise<void> {
+    await this.guestLinux(this.updateScript("linux"), updateTimeoutSeconds * 1000, ctx);
   }
 
   private updateScript(platform: Platform): string {
     const input = {
-      auth: this.auth,
+      auth: this.authForPlatform(platform),
       expectedNeedle: this.updateExpectedNeedle,
       updateTarget: this.updateTargetEffective,
     };
@@ -388,6 +414,10 @@ class NpmUpdateSmoke {
         return linuxUpdateScript(input);
     }
     return die("unsupported platform");
+  }
+
+  private authForPlatform(platform: Platform): ProviderAuth {
+    return platform === "windows" ? this.windowsAuth : this.auth;
   }
 
   private spawnLogged(
@@ -435,44 +465,235 @@ class NpmUpdateSmoke {
     }
   }
 
-  private guestMacos(script: string, timeoutMs: number): void {
-    run(
-      "prlctl",
-      [
-        "exec",
-        macosVm,
-        "--current-user",
-        "/usr/bin/env",
-        "PATH=/opt/homebrew/bin:/opt/homebrew/opt/node/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin",
-        "/bin/bash",
-        "-lc",
-        script,
-      ],
-      { timeoutMs },
+  private async guestMacos(
+    script: string,
+    timeoutMs: number,
+    ctx: UpdateJobContext,
+  ): Promise<void> {
+    const scriptPath = this.writeGuestScript(
+      macosVm,
+      script,
+      "openclaw-parallels-npm-update-macos",
     );
+    const macosExecArgs = this.resolveMacosUpdateExecArgs(ctx);
+    const sudoUserArgIndex = macosExecArgs.indexOf("-u");
+    const sudoUser =
+      sudoUserArgIndex >= 0 && sudoUserArgIndex + 1 < macosExecArgs.length
+        ? macosExecArgs[sudoUserArgIndex + 1]
+        : "";
+    if (sudoUser) {
+      run("prlctl", ["exec", macosVm, "/usr/sbin/chown", sudoUser, scriptPath], {
+        timeoutMs: 30_000,
+      });
+    }
+    try {
+      const status = await this.runStreamingToJobLog(
+        "prlctl",
+        ["exec", macosVm, ...macosExecArgs, "/bin/bash", scriptPath],
+        timeoutMs,
+        ctx,
+      );
+      if (status !== 0) {
+        throw new Error(`macOS update command failed with exit code ${status}`);
+      }
+    } finally {
+      this.removeGuestScript(macosVm, scriptPath);
+    }
   }
 
-  private guestWindows(script: string, timeoutMs: number): void {
-    run(
-      "prlctl",
-      [
-        "exec",
-        windowsVm,
-        "--current-user",
-        "powershell.exe",
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-EncodedCommand",
-        encodePowerShell(script),
-      ],
-      { timeoutMs },
+  private resolveMacosUpdateExecArgs(ctx: UpdateJobContext): string[] {
+    const guestPath =
+      "/opt/homebrew/bin:/opt/homebrew/opt/node/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin";
+    const currentUser = run("prlctl", ["exec", macosVm, "--current-user", "whoami"], {
+      check: false,
+      quiet: true,
+      timeoutMs: 45_000,
+    });
+    const user = currentUser.stdout.trim().replaceAll("\r", "").split("\n").at(-1) ?? "";
+    if (currentUser.status === 0 && /^[A-Za-z0-9._-]+$/.test(user)) {
+      return ["--current-user", "/usr/bin/env", `PATH=${guestPath}`];
+    }
+
+    const fallbackUser = this.resolveMacosDesktopUser();
+    if (!fallbackUser) {
+      ctx.append(currentUser.stdout);
+      ctx.append(currentUser.stderr);
+      throw new Error("macOS desktop user unavailable before update phase");
+    }
+    ctx.append(
+      `desktop user unavailable via Parallels --current-user; using root sudo fallback for ${fallbackUser}\n`,
     );
+    const home = this.resolveMacosDesktopHome(fallbackUser);
+    return [
+      "/usr/bin/sudo",
+      "-H",
+      "-u",
+      fallbackUser,
+      "/usr/bin/env",
+      `HOME=${home}`,
+      `USER=${fallbackUser}`,
+      `LOGNAME=${fallbackUser}`,
+      `PATH=${guestPath}`,
+    ];
   }
 
-  private guestLinux(script: string, timeoutMs: number): void {
-    run("prlctl", ["exec", this.linuxVm, "/usr/bin/env", "HOME=/root", "bash", "-lc", script], {
+  private resolveMacosDesktopUser(): string {
+    const consoleUser =
+      run("prlctl", ["exec", macosVm, "/usr/bin/stat", "-f", "%Su", "/dev/console"], {
+        check: false,
+        quiet: true,
+        timeoutMs: 30_000,
+      })
+        .stdout.trim()
+        .replaceAll("\r", "")
+        .split("\n")
+        .at(-1) ?? "";
+    if (
+      /^[A-Za-z0-9._-]+$/.test(consoleUser) &&
+      consoleUser !== "root" &&
+      consoleUser !== "loginwindow"
+    ) {
+      return consoleUser;
+    }
+    const users = run(
+      "prlctl",
+      ["exec", macosVm, "/usr/bin/dscl", ".", "-list", "/Users", "NFSHomeDirectory"],
+      { check: false, quiet: true, timeoutMs: 30_000 },
+    ).stdout.replaceAll("\r", "");
+    for (const line of users.split("\n")) {
+      const [user, home] = line.trim().split(/\s+/);
+      if (
+        user &&
+        home?.startsWith("/Users/") &&
+        !user.startsWith("_") &&
+        user !== "Shared" &&
+        user !== ".localized"
+      ) {
+        return user;
+      }
+    }
+    return "";
+  }
+
+  private resolveMacosDesktopHome(user: string): string {
+    const output = run(
+      "prlctl",
+      ["exec", macosVm, "/usr/bin/dscl", ".", "-read", `/Users/${user}`, "NFSHomeDirectory"],
+      { check: false, quiet: true, timeoutMs: 30_000 },
+    ).stdout.replaceAll("\r", "");
+    const match = /NFSHomeDirectory:\s*(\S+)/.exec(output);
+    return match?.[1] ?? `/Users/${user}`;
+  }
+
+  private async guestWindows(
+    script: string,
+    timeoutMs: number,
+    ctx: UpdateJobContext,
+  ): Promise<void> {
+    await runWindowsBackgroundPowerShell({
+      append: (chunk) => ctx.append(chunk),
+      label: "Windows update",
+      script,
       timeoutMs,
+      vmName: windowsVm,
+    });
+  }
+
+  private async guestLinux(
+    script: string,
+    timeoutMs: number,
+    ctx: UpdateJobContext,
+  ): Promise<void> {
+    const scriptPath = this.writeGuestScript(
+      this.linuxVm,
+      script,
+      "openclaw-parallels-npm-update-linux",
+    );
+    try {
+      const status = await this.runStreamingToJobLog(
+        "prlctl",
+        [
+          "exec",
+          this.linuxVm,
+          "/usr/bin/env",
+          "HOME=/root",
+          "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin",
+          "bash",
+          scriptPath,
+        ],
+        timeoutMs,
+        ctx,
+      );
+      if (status !== 0) {
+        throw new Error(`Linux update command failed with exit code ${status}`);
+      }
+    } finally {
+      this.removeGuestScript(this.linuxVm, scriptPath);
+    }
+  }
+
+  private writeGuestScript(vm: string, script: string, prefix: string): string {
+    const scriptPath = `/tmp/${prefix}-${process.pid}-${Date.now()}.sh`;
+    const write = run("prlctl", ["exec", vm, "/usr/bin/tee", scriptPath], {
+      check: false,
+      input: script,
+      quiet: true,
+      timeoutMs: 120_000,
+    });
+    if (write.status !== 0) {
+      throw new Error(`failed to write guest script ${scriptPath}: ${write.stderr.trim()}`);
+    }
+    const chmod = run("prlctl", ["exec", vm, "/bin/chmod", "755", scriptPath], {
+      check: false,
+      quiet: true,
+      timeoutMs: 30_000,
+    });
+    if (chmod.status !== 0) {
+      throw new Error(`failed to chmod guest script ${scriptPath}: ${chmod.stderr.trim()}`);
+    }
+    return scriptPath;
+  }
+
+  private removeGuestScript(vm: string, scriptPath: string): void {
+    run("prlctl", ["exec", vm, "/bin/rm", "-f", scriptPath], {
+      check: false,
+      quiet: true,
+      timeoutMs: 30_000,
+    });
+  }
+
+  private async runStreamingToJobLog(
+    command: string,
+    args: string[],
+    timeoutMs: number,
+    ctx: UpdateJobContext,
+  ): Promise<number> {
+    return await new Promise((resolve, reject) => {
+      const child = spawn(command, args, {
+        cwd: repoRoot,
+        env: process.env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+
+      child.stdout.on("data", (chunk: Buffer) => ctx.append(chunk));
+      child.stderr.on("data", (chunk: Buffer) => ctx.append(chunk));
+
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGTERM");
+        setTimeout(() => child.kill("SIGKILL"), 2_000).unref();
+      }, timeoutMs);
+
+      child.on("error", reject);
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        if (timedOut) {
+          resolve(124);
+          return;
+        }
+        resolve(code ?? (signal ? 128 : 1));
+      });
     });
   }
 
@@ -531,6 +752,16 @@ class NpmUpdateSmoke {
     }
   }
 
+  private recordTiming(phase: "fresh" | "update", job: Job, status: string): void {
+    this.timings.push({
+      durationMs: job.durationMs || Date.now() - job.startedAt,
+      label: job.label,
+      logPath: job.logPath,
+      phase,
+      status,
+    });
+  }
+
   private async writeSummary(): Promise<string> {
     const summary: NpmUpdateSummary = {
       currentHead: this.currentHeadShort,
@@ -544,6 +775,7 @@ class NpmUpdateSmoke {
         macos: { status: this.updateStatus.macos, version: this.updateVersion.macos },
         windows: { status: this.updateStatus.windows, version: this.updateVersion.windows },
       },
+      timings: this.timings,
       updateExpected: this.updateExpectedNeedle,
       updateTarget: this.updateTargetEffective,
     };

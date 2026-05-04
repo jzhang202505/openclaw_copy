@@ -3,7 +3,6 @@ import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-ru
 import {
   buildRealtimeVoiceAgentConsultWorkingResponse,
   consultRealtimeVoiceAgent,
-  REALTIME_VOICE_AGENT_CONSULT_TOOL,
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   resolveRealtimeVoiceAgentConsultTools,
   resolveRealtimeVoiceAgentConsultToolsAllow,
@@ -14,7 +13,6 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { GoogleMeetConfig, GoogleMeetToolPolicy } from "./config.js";
 
 export const GOOGLE_MEET_AGENT_CONSULT_TOOL_NAME = REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME;
-export const GOOGLE_MEET_AGENT_CONSULT_TOOL = REALTIME_VOICE_AGENT_CONSULT_TOOL;
 
 const GOOGLE_MEET_CONSULT_SYSTEM_PROMPT = [
   "You are a behind-the-scenes consultant for a live meeting voice agent.",
@@ -50,7 +48,8 @@ export async function consultOpenClawAgentForGoogleMeet(params: {
   transcript: Array<{ role: "user" | "assistant"; text: string }>;
 }): Promise<{ text: string }> {
   const agentId = normalizeAgentId(params.config.realtime.agentId);
-  const sessionKey = `agent:${agentId}:google-meet:${params.meetingSessionId}`;
+  const requesterSessionKey = `agent:${agentId}:main`;
+  const sessionKey = `agent:${agentId}:subagent:google-meet:${params.meetingSessionId}`;
   return await consultRealtimeVoiceAgent({
     cfg: params.fullConfig,
     agentRuntime: params.runtime.agent,
@@ -60,6 +59,7 @@ export async function consultOpenClawAgentForGoogleMeet(params: {
     messageProvider: "google-meet",
     lane: "google-meet",
     runIdPrefix: `google-meet:${params.meetingSessionId}`,
+    spawnedBy: requesterSessionKey,
     args: params.args,
     transcript: params.transcript,
     surface: "a private Google Meet",
