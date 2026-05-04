@@ -1,12 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const applyPluginDoctorCompatibilityMigrations = vi.hoisted(() => vi.fn());
+const collectRelevantDoctorPluginIds = vi.hoisted(() => vi.fn());
 const loadBundledChannelDoctorContractApi = vi.hoisted(() => vi.fn());
 const getBootstrapChannelPlugin = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../plugins/doctor-contract-registry.js", () => ({
   applyPluginDoctorCompatibilityMigrations: (...args: unknown[]) =>
     applyPluginDoctorCompatibilityMigrations(...args),
+  collectRelevantDoctorPluginIds: (...args: unknown[]) => collectRelevantDoctorPluginIds(...args),
 }));
 
 vi.mock("../../../channels/plugins/doctor-contract-api.js", () => ({
@@ -30,6 +32,21 @@ beforeAll(async () => {
 
 beforeEach(() => {
   applyPluginDoctorCompatibilityMigrations.mockReset();
+  collectRelevantDoctorPluginIds.mockReset();
+  collectRelevantDoctorPluginIds.mockImplementation((raw: unknown) => {
+    const root = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const channels =
+      "channels" in root && root.channels && typeof root.channels === "object"
+        ? Object.keys(root.channels).filter((channelId) => channelId !== "defaults")
+        : [];
+    const plugins =
+      "plugins" in root && root.plugins && typeof root.plugins === "object"
+        ? (root.plugins as { entries?: unknown }).entries
+        : undefined;
+    const pluginEntries =
+      plugins && typeof plugins === "object" && !Array.isArray(plugins) ? Object.keys(plugins) : [];
+    return [...new Set([...channels, ...pluginEntries])].toSorted();
+  });
   loadBundledChannelDoctorContractApi.mockReset();
   getBootstrapChannelPlugin.mockReset();
 });
@@ -146,5 +163,54 @@ describe("bundled channel legacy config migrations", () => {
         "Moved channels.mattermost.accounts.work.allowPrivateNetwork → channels.mattermost.accounts.work.network.dangerouslyAllowPrivateNetwork (false).",
       ]),
     );
+  });
+
+  it("applies plugin doctor normalizers for configured non-channel plugin entries", () => {
+    loadBundledChannelDoctorContractApi.mockReturnValue(undefined);
+    getBootstrapChannelPlugin.mockReturnValue(undefined);
+    applyPluginDoctorCompatibilityMigrations.mockReturnValueOnce({
+      config: {
+        plugins: {
+          entries: {
+            "lossless-claw": {
+              enabled: true,
+              llm: {
+                allowModelOverride: true,
+                allowedModels: ["openai-codex/gpt-5.4-mini"],
+              },
+            },
+          },
+        },
+      },
+      changes: ["Set plugins.entries.lossless-claw.llm.allowModelOverride = true."],
+    });
+
+    const result = applyChannelDoctorCompatibilityMigrations({
+      plugins: {
+        entries: {
+          "lossless-claw": {
+            enabled: true,
+          },
+        },
+      },
+    });
+
+    expect(applyPluginDoctorCompatibilityMigrations).toHaveBeenCalledWith(expect.any(Object), {
+      pluginIds: ["lossless-claw"],
+    });
+    expect(result.next.plugins).toEqual({
+      entries: {
+        "lossless-claw": {
+          enabled: true,
+          llm: {
+            allowModelOverride: true,
+            allowedModels: ["openai-codex/gpt-5.4-mini"],
+          },
+        },
+      },
+    });
+    expect(result.changes).toEqual([
+      "Set plugins.entries.lossless-claw.llm.allowModelOverride = true.",
+    ]);
   });
 });

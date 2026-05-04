@@ -1,7 +1,10 @@
 import { getBootstrapChannelPlugin } from "../../../channels/plugins/bootstrap-registry.js";
 import { loadBundledChannelDoctorContractApi } from "../../../channels/plugins/doctor-contract-api.js";
 import type { OpenClawConfig } from "../../../config/types.js";
-import { applyPluginDoctorCompatibilityMigrations } from "../../../plugins/doctor-contract-registry.js";
+import {
+  applyPluginDoctorCompatibilityMigrations,
+  collectRelevantDoctorPluginIds,
+} from "../../../plugins/doctor-contract-registry.js";
 import { isRecord } from "./legacy-config-record-shared.js";
 
 type ChannelDoctorCompatibilityMutation = {
@@ -34,6 +37,22 @@ function resolveBundledChannelCompatibilityNormalizer(
   return getBootstrapChannelPlugin(channelId)?.doctor?.normalizeCompatibilityConfig;
 }
 
+// Combine external channel fallbacks with non-channel plugin entries that expose
+// doctor compatibility normalizers through the plugin manifest registry.
+function collectPluginDoctorCompatibilityIds(params: {
+  raw: unknown;
+  channelIds: readonly string[];
+  unresolvedChannelIds: readonly string[];
+}): string[] {
+  const channelIds = new Set(params.channelIds);
+  return [
+    ...new Set([
+      ...params.unresolvedChannelIds,
+      ...collectRelevantDoctorPluginIds(params.raw).filter((pluginId) => !channelIds.has(pluginId)),
+    ]),
+  ].toSorted();
+}
+
 export function applyChannelDoctorCompatibilityMigrations(cfg: Record<string, unknown>): {
   next: Record<string, unknown>;
   changes: string[];
@@ -41,8 +60,9 @@ export function applyChannelDoctorCompatibilityMigrations(cfg: Record<string, un
   let nextCfg = cfg as OpenClawConfig;
   const changes: string[] = [];
   const unresolvedChannelIds: string[] = [];
+  const channelIds = collectRelevantDoctorChannelIds(cfg);
 
-  for (const channelId of collectRelevantDoctorChannelIds(cfg)) {
+  for (const channelId of channelIds) {
     const normalizeCompatibilityConfig = resolveBundledChannelCompatibilityNormalizer(channelId);
     if (!normalizeCompatibilityConfig) {
       unresolvedChannelIds.push(channelId);
@@ -56,9 +76,14 @@ export function applyChannelDoctorCompatibilityMigrations(cfg: Record<string, un
     changes.push(...mutation.changes);
   }
 
-  if (unresolvedChannelIds.length > 0) {
+  const pluginIds = collectPluginDoctorCompatibilityIds({
+    raw: cfg,
+    channelIds,
+    unresolvedChannelIds,
+  });
+  if (pluginIds.length > 0) {
     const compat = applyPluginDoctorCompatibilityMigrations(nextCfg, {
-      pluginIds: unresolvedChannelIds,
+      pluginIds,
     });
     nextCfg = compat.config;
     changes.push(...compat.changes);
