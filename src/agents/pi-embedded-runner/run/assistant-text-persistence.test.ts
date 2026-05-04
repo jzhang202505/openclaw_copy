@@ -107,6 +107,20 @@ describe("assistant text transcript persistence", () => {
     ).toHaveLength(1);
   });
 
+  it("treats short streamed chunks as covered by a persisted full assistant message", () => {
+    const sessionManager = SessionManager.inMemory();
+    sessionManager.appendMessage({ role: "user", content: "question A", timestamp: 1 });
+    sessionManager.appendMessage(textAssistant("All checks passed.\n\nDone.", 2));
+
+    expect(
+      resolveUnpersistedAssistantTexts({
+        assistantTexts: ["Done."],
+        messagesSnapshot: getPersistedMessages(sessionManager),
+        prePromptMessageCount: 0,
+      }),
+    ).toEqual([]);
+  });
+
   it("persists only visible text from delivery directive payloads", () => {
     expect(
       resolveUnpersistedAssistantTexts({
