@@ -588,6 +588,41 @@ Related global options:
 - `agents.list[].groupChat.mentionPatterns` (or `messages.groupChat.mentionPatterns`).
 - `messages.responsePrefix`.
 
+## Disabling BlueBubbles
+
+OpenClaw has two independent disablement layers. Setting one does **not** automatically set the other, and operators who want BlueBubbles fully off should configure both.
+
+| Layer               | Key                                          | Effect                                                                                                                                                                       |
+| ------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Channel disablement | `channels.bluebubbles.enabled: false`        | Stops inbound webhook routing and outbound delivery. The plugin can still load, register its setup hints, and surface in `openclaw doctor` / `openclaw plugins list` output. |
+| Plugin disablement  | `plugins.entries.bluebubbles.enabled: false` | Keeps the bundled plugin from registering at all. No webhook handler, no auto-enable on startup, no setup probes.                                                            |
+
+The "channel-only off" posture is appropriate when an operator wants to keep the plugin available for `openclaw doctor` and onboarding probes but pause inbound/outbound traffic. The "plugin off" posture is the right choice when iMessage routing should not exist on this install at all.
+
+A safe local loopback-only configuration that keeps BlueBubbles fully off looks like this:
+
+```json5
+{
+  gateway: {
+    mode: "local",
+    bind: "loopback",
+    auth: { mode: "token" },
+  },
+  channels: {
+    bluebubbles: { enabled: false },
+  },
+  plugins: {
+    entries: {
+      bluebubbles: { enabled: false },
+    },
+  },
+}
+```
+
+<Note>
+  Startup may add a `meta` block to your `openclaw.json` (`lastTouchedVersion`, `lastTouchedAt`) when other config-mutating operations run, but it does not auto-enable BlueBubbles when both `channels.bluebubbles.enabled` and `plugins.entries.bluebubbles.enabled` are explicitly `false`. Auto-enable only fires for channels that look configured (e.g. a `serverUrl` and `password` present without an explicit `enabled: false`); explicit `enabled: false` is always preserved.
+</Note>
+
 ## Addressing / delivery targets
 
 Prefer `chat_guid` for stable routing:

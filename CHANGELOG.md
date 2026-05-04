@@ -11,6 +11,7 @@ Docs: https://docs.openclaw.ai
 
 ### Changes
 
+- Docs/channels/bluebubbles: document the two independent BlueBubbles disablement layers (`channels.bluebubbles.enabled` vs `plugins.entries.bluebubbles.enabled`), explain when each is the right choice, and ship a copy-pasteable safe local loopback-only configuration so operators following tight-control postures stop hitting startup auto-enable surprises. Refs #54607. Thanks @lonexreb.
 - Control UI/header: show the active agent name in dashboard breadcrumbs without adding the current session key, keeping non-chat views oriented without crowding the topbar.
 - Control UI/cron: make the New Job sidebar collapsible so the jobs list can reclaim space while keeping the form one click away. Thanks @BunsDev.
 - Gateway/startup: keep model-catalog test helpers, run-session lookup code, QR pairing helpers, and TypeBox memory-tool schema construction out of hot startup import paths, reducing default gateway benchmark plugin-load and memory pressure.
