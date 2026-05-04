@@ -63,6 +63,7 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Gateway/ws: log the expected `closed before connect` event surfaced by an early Control UI reconnect attempt during the startup-sidecars-pending window at debug rather than warn when the gateway's own startup-sidecars-pending close cause produced an RFC 6455 1013 "gateway starting" reply, keeping legitimate WARN inflation meaningful. Fixes #76361. Thanks @lonexreb.
 - fix: harden backend message action gateway routing [AI]. (#76374) Thanks @pgondhi987.
 - Gate QQBot streaming command auth [AI]. (#76375) Thanks @pgondhi987.
 - Plugins/release: make the published npm runtime verifier reject blank `openclaw.runtimeExtensions` entries instead of treating them as absent and passing via inferred outputs. Thanks @vincentkoc.
