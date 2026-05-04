@@ -62,6 +62,7 @@ Docs: https://docs.openclaw.ai
 ### Fixes
 
 - Browser: make existing-session `start` idempotent when Chrome MCP is already attached, avoiding duplicate `chrome-devtools-mcp` spawns and repeated Chrome remote-debugging consent prompts. Thanks @mzogithub.
+- Browser/existing-session: gate Chrome MCP spawns behind a confidence-scored browser-auth preflight that combines Chrome `Local State` `devtools.remote_debugging.user-enabled`, `DevToolsActivePort`, port-owner identification, and an optional non-spawning `/json/version` probe, so HIGH confidence reattaches without spawning, MEDIUM/conflicting signals refuse to start until verified, and only a truly empty session falls back to a fresh launch. Thanks @mzogithub.
 - Doctor/plugins: remove stale managed npm plugin shadow entries from the managed package lock as well as `package.json` and `node_modules`, so future npm operations do not keep referencing repaired bundled-plugin shadows. Thanks @vincentkoc.
 - Plugins/runtime state: keep the key being registered when namespace eviction runs in the same millisecond as existing entries, so `register` and `registerIfAbsent` do not report success while evicting their own fresh value. Thanks @vincentkoc.
 - Control UI/Talk: make failed Talk startup errors dismissable and clear the stale Talk error state when dismissed, so missing realtime voice provider configuration does not leave a permanent chat banner. Fixes #77071. Thanks @ijoshdavis.
