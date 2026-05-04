@@ -510,14 +510,18 @@ export function runAgentAttempt(params: {
       } catch (err) {
         if (
           err instanceof FailoverError &&
-          err.reason === "session_expired" &&
           activeCliSessionBinding?.sessionId &&
           params.sessionKey &&
           params.sessionStore &&
           params.storePath
         ) {
+          // Clear stale binding for any FailoverError (#77089) so the next turn
+          // cannot resume a dead CLI session. For recoverable reasons
+          // (session_expired, timeout, unknown) retry once with a fresh session;
+          // for non-recoverable reasons (auth, billing, rate_limit) clear and
+          // rethrow so the caller can surface the real error without retrying.
           log.warn(
-            `CLI session expired, clearing from session store: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${params.sessionKey}`,
+            `CLI session failed (reason=${err.reason}), clearing from session store: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${params.sessionKey}`,
           );
 
           params.sessionEntry =
@@ -527,6 +531,14 @@ export function runAgentAttempt(params: {
               sessionStore: params.sessionStore,
               storePath: params.storePath,
             })) ?? params.sessionEntry;
+
+          if (
+            err.reason !== "session_expired" &&
+            err.reason !== "timeout" &&
+            err.reason !== "unknown"
+          ) {
+            throw err;
+          }
 
           return await runCliWithSession(undefined).then(async (result) => {
             if (
