@@ -191,6 +191,7 @@ export function createAgentEventHandler({
         storePath: entry.storePath,
         sessionId: entry.entry.sessionId,
         sessionFile: entry.entry.sessionFile,
+        cfg,
       });
     } catch {
       // Non-critical; don't propagate errors

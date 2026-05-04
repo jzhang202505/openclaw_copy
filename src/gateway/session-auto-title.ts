@@ -8,7 +8,11 @@
  */
 
 import type { AgentMessage } from "../agents/agent-types.js";
+import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { resolveEnvApiKey } from "../agents/model-auth.js";
+import { resolveConfiguredModelRef } from "../agents/model-selection.js";
 import { updateSessionStoreEntry, type SessionEntry } from "../config/sessions.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { extractAssistantVisibleText } from "../shared/chat-message-content.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 import { readRecentSessionMessages } from "./session-utils.fs.js";
@@ -139,8 +143,55 @@ export function shouldGenerateAutoTitle(
 }
 
 /**
+ * Resolve provider endpoint config for title generation.
+ * Uses the default model configured in the gateway, falling back to
+ * env vars (OPENAI_BASE_URL / OPENAI_API_KEY).
+ */
+function resolveTitleProviderConfig(
+  cfg?: OpenClawConfig,
+): { baseUrl: string; apiKey?: string; model: string } | null {
+  // Try the configured default provider/model first
+  if (cfg) {
+    const resolved = resolveConfiguredModelRef({
+      cfg,
+      defaultProvider: DEFAULT_PROVIDER,
+      defaultModel: DEFAULT_MODEL,
+    });
+    const provider = resolved.provider;
+    const model = resolved.model;
+
+    // Resolve API key for the provider
+    const envResult = resolveEnvApiKey(provider);
+    const apiKey = envResult?.apiKey;
+
+    // Resolve base URL from provider config
+    const providerCfg = cfg.providers?.[provider];
+    const baseUrl =
+      typeof providerCfg === "object" && providerCfg !== null
+        ? (providerCfg as Record<string, unknown>).baseUrl
+        : undefined;
+
+    if (typeof baseUrl === "string" && baseUrl.trim()) {
+      return { baseUrl: baseUrl.trim(), apiKey, model };
+    }
+
+    // Try the OPENAI_BASE_URL env var as fallback
+    const envBaseUrl = process.env.OPENAI_BASE_URL;
+    if (envBaseUrl?.trim()) {
+      return { baseUrl: envBaseUrl.trim(), apiKey, model };
+    }
+  }
+
+  // Final fallback: env vars only
+  const baseUrl = process.env.OPENAI_BASE_URL;
+  const apiKey = process.env.OPENAI_API_KEY;
+  const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  if (!baseUrl) return null;
+  return { baseUrl, apiKey, model };
+}
+
+/**
  * Make a lightweight chat completion call to generate a title.
- * Uses the default model endpoint configured in the environment.
  */
 async function generateAiTitleWithFetch(
   conversation: string,
@@ -161,7 +212,10 @@ async function generateAiTitleWithFetch(
       headers["Authorization"] = `Bearer ${providerOpts.apiKey}`;
     }
 
-    const response = await fetch(`${providerOpts.baseUrl}/chat/completions`, {
+    // Ensure baseUrl ends without trailing slash for consistent URL join
+    const baseUrl = providerOpts.baseUrl.replace(/\/+$/, "");
+
+    const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -189,48 +243,6 @@ async function generateAiTitleWithFetch(
 }
 
 /**
- * Resolve the provider config for title generation.
- * Falls back to the default model configured in the gateway.
- */
-async function resolveTitleProviderConfig(): Promise<{
-  baseUrl: string;
-  apiKey?: string;
-  model: string;
-} | null> {
-  try {
-    const { loadConfig } = await import("../config/io.js");
-    const cfg = await loadConfig();
-    const models = cfg?.agents?.defaults?.models;
-    const primary = cfg?.agents?.defaults?.model?.primary;
-
-    // Find the first configured model
-    if (models && typeof models === "object") {
-      const modelId = primary || Object.keys(models)[0];
-      if (!modelId) return null;
-      const modelCfg = (models as Record<string, unknown>)[modelId];
-      if (!modelCfg || typeof modelCfg !== "object") return null;
-
-      const mc = modelCfg as Record<string, unknown>;
-      const baseUrl = typeof mc.baseUrl === "string" ? mc.baseUrl : process.env.OPENAI_BASE_URL;
-      const apiKey = typeof mc.apiKey === "string" ? mc.apiKey : process.env.OPENAI_API_KEY;
-      const model = typeof mc.model === "string" ? mc.model : modelId.split("/").pop() || modelId;
-
-      if (!baseUrl) return null;
-      return { baseUrl, apiKey, model };
-    }
-
-    // Fallback to env vars
-    const baseUrl = process.env.OPENAI_BASE_URL;
-    const apiKey = process.env.OPENAI_API_KEY;
-    const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
-    if (!baseUrl) return null;
-    return { baseUrl, apiKey, model };
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Main entry point: trigger auto-title generation for a session if conditions are met.
  * This is designed to be called asynchronously (fire-and-forget) after a run completes.
  */
@@ -241,8 +253,9 @@ export async function triggerAutoTitleGeneration(params: {
   storePath: string | undefined;
   sessionId: string;
   sessionFile?: string;
+  cfg?: OpenClawConfig;
 }): Promise<void> {
-  const { sessionKey, sessionEntry, config, storePath, sessionId, sessionFile } = params;
+  const { sessionKey, sessionEntry, config, storePath, sessionId, sessionFile, cfg } = params;
 
   // Read recent messages to count turns and build conversation summary
   const messages = readRecentSessionMessages(sessionId, storePath, sessionFile, {
@@ -258,7 +271,7 @@ export async function triggerAutoTitleGeneration(params: {
   const conversation = extractConversationForTitlePrompt(messages);
   if (!conversation.trim()) return;
 
-  const providerConfig = await resolveTitleProviderConfig();
+  const providerConfig = resolveTitleProviderConfig(cfg);
   if (!providerConfig) return;
 
   const aiTitle = await generateAiTitleWithFetch(conversation, config.maxChars, providerConfig);
