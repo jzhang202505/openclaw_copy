@@ -60,6 +60,7 @@ Docs: https://docs.openclaw.ai
 - Agents/sandbox: store sandbox container and browser registry entries as per-runtime shard files, reducing unrelated session lock contention while `openclaw doctor --fix` migrates legacy monolithic registry files. (#74831) Thanks @luckylhb90.
 - Plugins/ClawHub: annotate 429 errors from ClawHub with the reset window from `RateLimit-Reset`/`Retry-After` and append a `Sign in for higher rate limits.` hint when the request was unauthenticated, so users can see when downloads will recover and how to lift the cap. Thanks @romneyda.
 - Plugins/runtime state: add `registerIfAbsent` for atomic keyed-store dedupe claims that return whether a plugin successfully claimed a key without overwriting an existing live value. Thanks @amknight.
+- Gateway/responses: add opt-in `gateway.http.endpoints.responses.exposeBuiltInToolCalls` config flag that surfaces every built-in tool invocation (bash, edit, find, grep, ls, read, write, plus bundled plugin tools) as `function_call` output items in `/v1/responses` JSON and SSE responses, giving callers an audit trail of what the agent actually did. (#75075) Thanks @glow1128 and @mrinalgaur2005.
 
 ### Fixes
 
