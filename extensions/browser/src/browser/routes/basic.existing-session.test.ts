@@ -1,9 +1,33 @@
 import { describe, expect, it, vi } from "vitest";
 import { createBrowserRouteApp, createBrowserRouteResponse } from "./test-helpers.js";
 
+const ATTACHED_HEALTH = {
+  level: "high" as const,
+  attached: true,
+  mcpPid: 4321,
+  port: null,
+  browserUuid: null,
+  reasons: ["cache:mcp-session-ready"],
+  emptyState: false,
+  cacheAttached: true,
+};
+const UNATTACHED_HEALTH = {
+  level: "low" as const,
+  attached: false,
+  mcpPid: null,
+  port: null,
+  browserUuid: null,
+  reasons: ["file:user-enabled-false"],
+  emptyState: true,
+  cacheAttached: false,
+};
+
 vi.mock("../chrome-mcp.js", () => ({
   getChromeMcpPid: vi.fn(() => 4321),
+  probeChromeMcpHealth: vi.fn(async () => ATTACHED_HEALTH),
 }));
+
+const { probeChromeMcpHealth: probeChromeMcpHealthMock } = await import("../chrome-mcp.js");
 
 const { BrowserProfileUnavailableError } = await import("../errors.js");
 const { registerBrowserBasicRoutes } = await import("./basic.js");
@@ -196,12 +220,11 @@ describe("basic browser routes", () => {
   });
 
   it("maps existing-session status failures to JSON browser errors", async () => {
+    vi.mocked(probeChromeMcpHealthMock).mockRejectedValueOnce(
+      new BrowserProfileUnavailableError("attach failed"),
+    );
     const response = await callBasicRouteWithState({
-      state: createExistingSessionProfileState({
-        isTransportAvailable: async () => {
-          throw new BrowserProfileUnavailableError("attach failed");
-        },
-      }),
+      state: createExistingSessionProfileState(),
     });
 
     expect(response.statusCode).toBe(409);
@@ -271,10 +294,10 @@ describe("basic browser routes", () => {
     expect(ensureBrowserAvailable).not.toHaveBeenCalled();
   });
 
-  it("treats attach-only profiles as running when transport is available even if page reachability is false", async () => {
+  it("treats attach-only profiles as running when MCP cache is healthy even if page reachability is false", async () => {
+    vi.mocked(probeChromeMcpHealthMock).mockResolvedValueOnce(ATTACHED_HEALTH);
     const response = await callBasicRouteWithState({
       state: createExistingSessionProfileState({
-        isTransportAvailable: async () => true,
         isReachable: async () => false,
       }),
     });
@@ -289,9 +312,11 @@ describe("basic browser routes", () => {
     });
   });
 
-  it("probes Chrome MCP transport only once for status", async () => {
+  it("uses the non-spawning Chrome MCP probe and skips reachability spawns for status", async () => {
     const isHttpReachable = vi.fn(async () => true);
     const isTransportAvailable = vi.fn(async () => true);
+    vi.mocked(probeChromeMcpHealthMock).mockClear();
+    vi.mocked(probeChromeMcpHealthMock).mockResolvedValueOnce(ATTACHED_HEALTH);
 
     const response = await callBasicRouteWithState({
       state: createExistingSessionProfileState({
@@ -301,12 +326,37 @@ describe("basic browser routes", () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(isTransportAvailable).toHaveBeenCalledTimes(1);
+    expect(probeChromeMcpHealthMock).toHaveBeenCalledTimes(1);
     expect(isHttpReachable).not.toHaveBeenCalled();
+    expect(isTransportAvailable).not.toHaveBeenCalled();
     expect(response.body).toMatchObject({
       cdpHttp: true,
       cdpReady: true,
       running: true,
+    });
+  });
+
+  it("reports not-running for chrome-mcp profile with empty session cache without spawning", async () => {
+    const isHttpReachable = vi.fn(async () => true);
+    const isTransportAvailable = vi.fn(async () => true);
+    vi.mocked(probeChromeMcpHealthMock).mockResolvedValueOnce(UNATTACHED_HEALTH);
+
+    const response = await callBasicRouteWithState({
+      state: createExistingSessionProfileState({
+        isHttpReachable,
+        isTransportAvailable,
+      }),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(isHttpReachable).not.toHaveBeenCalled();
+    expect(isTransportAvailable).not.toHaveBeenCalled();
+    expect(response.body).toMatchObject({
+      transport: "chrome-mcp",
+      running: false,
+      cdpReady: false,
+      cdpHttp: false,
+      pid: null,
     });
   });
 });

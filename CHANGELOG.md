@@ -64,6 +64,8 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Browser: make existing-session `start` idempotent when Chrome MCP is already attached, avoiding duplicate `chrome-devtools-mcp` spawns and repeated Chrome remote-debugging consent prompts. Thanks @mzogithub.
+- Browser/existing-session: gate Chrome MCP spawns behind a confidence-scored browser-auth preflight that combines Chrome `Local State` `devtools.remote_debugging.user-enabled`, `DevToolsActivePort`, port-owner identification, and an optional non-spawning `/json/version` probe, so HIGH confidence reattaches without spawning, MEDIUM/conflicting signals refuse to start until verified, and only a truly empty session falls back to a fresh launch. Thanks @mzogithub.
 - Gateway/status: label Linux managed gateway services as `systemd user`, making status output explicit about the user-service scope instead of implying a system-level unit. Thanks @vincentkoc.
 - Plugins/install: remove the previous managed plugin directory when a reinstall switches sources, so stale ClawHub and npm copies no longer keep duplicate plugin ids in discovery after the new install wins. Thanks @vincentkoc.
 - Plugins/install: let official plugin reinstall recovery repair source-only installed runtime shadows, so `openclaw plugins install npm:@openclaw/discord --force` can replace the bad package instead of stopping at stale config validation. Thanks @vincentkoc.

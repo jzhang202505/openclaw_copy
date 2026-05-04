@@ -1,5 +1,7 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -89,7 +91,27 @@ const STALE_SELECTED_PAGE_ERROR =
 
 const sessions = new Map<string, ChromeMcpSession>();
 const pendingSessions = new Map<string, Promise<ChromeMcpSession>>();
+const sessionReadyState = new WeakMap<ChromeMcpSession, "pending" | "ready" | "failed">();
 let sessionFactory: ChromeMcpSessionFactory | null = null;
+
+function trackSessionReadyState(session: ChromeMcpSession): void {
+  if (sessionReadyState.has(session)) {
+    return;
+  }
+  sessionReadyState.set(session, "pending");
+  session.ready.then(
+    () => {
+      if (sessionReadyState.get(session) === "pending") {
+        sessionReadyState.set(session, "ready");
+      }
+    },
+    () => {
+      if (sessionReadyState.get(session) === "pending") {
+        sessionReadyState.set(session, "failed");
+      }
+    },
+  );
+}
 
 function asPages(value: unknown): ChromeMcpStructuredPage[] {
   if (!Array.isArray(value)) {
@@ -503,6 +525,7 @@ async function getSession(
     if (!pending) {
       pending = (async () => {
         const created = await (sessionFactory ?? createRealSession)(profileName, options);
+        trackSessionReadyState(created);
         if (pendingSessions.get(cacheKey) === pending) {
           sessions.set(cacheKey, created);
         } else {
@@ -747,6 +770,30 @@ export async function ensureChromeMcpAvailable(
   profileOptions?: string | ChromeMcpProfileOptions,
   options: ChromeMcpCallOptions = {},
 ): Promise<void> {
+  // Defense-in-depth: never spawn chrome-devtools-mcp from cold cache while
+  // Chrome is in a state where re-spawning would re-fire the macOS automation
+  // consent dialog (HIGH attached, MEDIUM uncertain, or LOW with conflicting
+  // signals). The gate is bypassed only when there is no Chrome remote
+  // debugging session at all (`emptyState`) — in which case spawning the
+  // chrome-mcp child to bring one up is the legitimate caller intent.
+  const cacheKey = buildChromeMcpSessionCacheKey(
+    profileName,
+    normalizeChromeMcpOptions(profileOptions),
+  );
+  const cached = sessions.get(cacheKey);
+  const cacheReady =
+    !!cached && cached.transport.pid != null && sessionReadyState.get(cached) === "ready";
+  if (!cacheReady) {
+    const health = await probeChromeMcpHealth(profileName, profileOptions);
+    if (!health.cacheAttached) {
+      const gate = decideStartGate(health);
+      if (!gate.mayStart) {
+        throw new BrowserProfileUnavailableError(
+          formatStartGateBlockedMessage(profileName, health, gate),
+        );
+      }
+    }
+  }
   const lease = await leaseSession(profileName, profileOptions, options);
   if (lease.temporary) {
     await lease.session.client.close().catch(() => {});
@@ -760,6 +807,637 @@ export function getChromeMcpPid(profileName: string): number | null {
     }
   }
   return null;
+}
+
+export type ChromeRemoteDebuggingFileSignal = {
+  /** Toggle present, port file present, port currently listening on loopback. */
+  enabled: boolean;
+  /** Local State `devtools.remote_debugging.user-enabled` was true. */
+  toggleEnabled: boolean;
+  port: number | null;
+  browserUuid: string | null;
+  /** TCP loopback connect to `port` succeeded within the probe timeout. */
+  portListening: boolean;
+  /**
+   * mtime of the DevToolsActivePort file (epoch ms). Used downstream to
+   * notice ports written by an old Chrome process whose pid has since
+   * exited but left the file behind.
+   */
+  portFileMtimeMs: number | null;
+  reason: string;
+};
+
+export type ChromeRemoteDebuggingProbeInput = {
+  userDataDir?: string;
+  cdpUrl?: string;
+};
+
+const CHROME_REMOTE_DEBUGGING_PORT_PROBE_TIMEOUT_MS = 200;
+const CHROME_REMOTE_DEBUGGING_HTTP_PROBE_TIMEOUT_MS = 200;
+const CHROME_REMOTE_DEBUGGING_LSOF_TIMEOUT_MS = 500;
+const CHROME_PROCESS_NAMES_LOWER = [
+  "google chrome",
+  "chromium",
+  "chrome beta",
+  "chrome canary",
+  "chrome dev",
+  "google chrome beta",
+  "google chrome canary",
+  "google chrome dev",
+];
+
+/**
+ * Returns the macOS Chrome user-data directory, or null on other platforms.
+ * Linux (`~/.config/google-chrome`) and Windows
+ * (`%LOCALAPPDATA%\Google\Chrome\User Data`) can be added later behind
+ * platform checks; chrome-devtools-mcp autoConnect targets the same path.
+ */
+export function getChromeUserDataDir(profileUserDataDir?: string): string | null {
+  if (profileUserDataDir) {
+    return profileUserDataDir;
+  }
+  if (process.platform !== "darwin") {
+    return null;
+  }
+  const home = process.env.HOME;
+  if (!home) {
+    return null;
+  }
+  return path.join(home, "Library", "Application Support", "Google", "Chrome");
+}
+
+async function probeTcpListening(host: string, port: number, timeoutMs: number): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    const socket = new net.Socket();
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    timer.unref?.();
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+    try {
+      socket.connect(port, host);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+/**
+ * File-based detection for "Chrome is in remote-debugging mode and a CDP
+ * server is bound." Reads the user's `Local State` toggle and the active
+ * `DevToolsActivePort` written by Chrome, and TCP-probes the port to rule
+ * out stale files. The returned record is intentionally granular so the
+ * confidence aggregator can distinguish empty state from contradictory
+ * state without re-reading the same files.
+ */
+export async function probeChromeRemoteDebuggingViaFiles(
+  input: ChromeRemoteDebuggingProbeInput = {},
+): Promise<ChromeRemoteDebuggingFileSignal> {
+  const empty: ChromeRemoteDebuggingFileSignal = {
+    enabled: false,
+    toggleEnabled: false,
+    port: null,
+    browserUuid: null,
+    portListening: false,
+    portFileMtimeMs: null,
+    reason: "",
+  };
+  if (input.cdpUrl) {
+    return { ...empty, reason: "cdp-url-configured" };
+  }
+  const dir = getChromeUserDataDir(input.userDataDir);
+  if (!dir) {
+    return { ...empty, reason: "user-data-dir-unresolved" };
+  }
+  let toggleEnabled = false;
+  let localStateReadable = true;
+  try {
+    const text = await fs.readFile(path.join(dir, "Local State"), "utf8");
+    const parsed = JSON.parse(text) as unknown;
+    const root = asRecord(parsed);
+    const devtools = asRecord(root?.devtools);
+    const remoteDebugging = asRecord(devtools?.remote_debugging);
+    toggleEnabled = remoteDebugging?.["user-enabled"] === true;
+  } catch {
+    localStateReadable = false;
+  }
+  let port: number | null = null;
+  let browserUuid: string | null = null;
+  let portFileMtimeMs: number | null = null;
+  let portFileReadable = true;
+  let portFileParseable = true;
+  try {
+    const filePath = path.join(dir, "DevToolsActivePort");
+    const stat = await fs.stat(filePath);
+    portFileMtimeMs = stat.mtimeMs;
+    const text = await fs.readFile(filePath, "utf8");
+    const lines = text.split(/\r?\n/);
+    const parsedPort = Number.parseInt(lines[0]?.trim() ?? "", 10);
+    if (Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535) {
+      port = parsedPort;
+    } else {
+      portFileParseable = false;
+    }
+    const uuidMatch = lines[1]?.trim().match(/^\/devtools\/browser\/(.+)$/);
+    if (uuidMatch?.[1]) {
+      browserUuid = uuidMatch[1];
+    }
+  } catch {
+    portFileReadable = false;
+  }
+  let portListening = false;
+  if (port !== null) {
+    portListening = await probeTcpListening(
+      "127.0.0.1",
+      port,
+      CHROME_REMOTE_DEBUGGING_PORT_PROBE_TIMEOUT_MS,
+    );
+  }
+  let reason: string;
+  if (!localStateReadable) {
+    reason = "local-state-unreadable";
+  } else if (!toggleEnabled && !portFileReadable) {
+    reason = "user-enabled-false";
+  } else if (!toggleEnabled) {
+    reason = "toggle-off-port-file-present";
+  } else if (!portFileReadable) {
+    reason = "devtools-active-port-unreadable";
+  } else if (!portFileParseable) {
+    reason = "devtools-active-port-unparseable";
+  } else if (!portListening) {
+    reason = "devtools-active-port-not-listening";
+  } else {
+    reason = "devtools-active-port-detected";
+  }
+  return {
+    enabled: toggleEnabled && portListening && port !== null,
+    toggleEnabled,
+    port,
+    browserUuid,
+    portListening,
+    portFileMtimeMs,
+    reason,
+  };
+}
+
+type ChromeRemoteDebuggingProber = (
+  input: ChromeRemoteDebuggingProbeInput,
+) => Promise<ChromeRemoteDebuggingFileSignal>;
+
+const CHROME_REMOTE_DEBUGGING_PROBER_DISABLED: ChromeRemoteDebuggingProber = async () => ({
+  enabled: false,
+  toggleEnabled: false,
+  port: null,
+  browserUuid: null,
+  portListening: false,
+  portFileMtimeMs: null,
+  reason: "test-disabled",
+});
+
+let chromeRemoteDebuggingProber: ChromeRemoteDebuggingProber = probeChromeRemoteDebuggingViaFiles;
+
+export function setChromeRemoteDebuggingProberForTest(
+  prober: ChromeRemoteDebuggingProber | null,
+): void {
+  chromeRemoteDebuggingProber = prober ?? probeChromeRemoteDebuggingViaFiles;
+}
+
+export type ChromePortOwnerKind = "chrome" | "other" | "none" | "unknown";
+
+export type ChromePortOwnerSignal = {
+  kind: ChromePortOwnerKind;
+  process?: string;
+  pid?: number;
+  reason: string;
+};
+
+/**
+ * Best-effort port-owner check via `lsof -nP -iTCP:<port> -sTCP:LISTEN`.
+ * macOS only. Returns `unknown` rather than `none` when lsof is unavailable
+ * or the call times out, so the confidence aggregator can downgrade to
+ * MEDIUM instead of falsely concluding the port is free.
+ */
+export async function probeChromePortOwner(port: number): Promise<ChromePortOwnerSignal> {
+  if (process.platform !== "darwin") {
+    return { kind: "unknown", reason: "platform-unsupported" };
+  }
+  if (!Number.isFinite(port) || port <= 0 || port > 65535) {
+    return { kind: "unknown", reason: "invalid-port" };
+  }
+  let stdout = "";
+  let stderr = "";
+  let exitCode: number | null = null;
+  let timedOut = false;
+  try {
+    await new Promise<void>((resolve) => {
+      const child = spawn("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN"], { stdio: "pipe" });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, CHROME_REMOTE_DEBUGGING_LSOF_TIMEOUT_MS);
+      timer.unref?.();
+      child.stdout?.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.once("error", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.once("close", (code) => {
+        exitCode = typeof code === "number" ? code : null;
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  } catch {
+    return { kind: "unknown", reason: "lsof-spawn-failed" };
+  }
+  if (timedOut) {
+    return { kind: "unknown", reason: "lsof-timeout" };
+  }
+  if (exitCode === 1 && stdout.trim() === "") {
+    return { kind: "none", reason: "lsof-no-listener" };
+  }
+  if (exitCode !== 0 && exitCode !== 1) {
+    return { kind: "unknown", reason: `lsof-exit-${exitCode ?? "unknown"}` };
+  }
+  void stderr;
+  // First line is a header. Each subsequent row is whitespace-delimited:
+  // COMMAND  PID  USER  FD  TYPE  DEVICE  SIZE/OFF  NODE  NAME
+  // COMMAND can contain spaces (e.g. "Google Chrome"), so we instead pull
+  // the PID column (right-aligned digits) and infer COMMAND from the prefix.
+  const lines = stdout.split("\n").filter((line) => line.trim().length > 0);
+  const dataLines = lines.slice(1);
+  if (dataLines.length === 0) {
+    return { kind: "none", reason: "lsof-no-listener" };
+  }
+  for (const line of dataLines) {
+    const pidMatch = line.match(/^(.+?)\s+(\d+)\s+\S+\s+\d+u?\s+IPv/);
+    if (!pidMatch) {
+      continue;
+    }
+    const command = pidMatch[1]?.trim() ?? "";
+    const pid = Number.parseInt(pidMatch[2] ?? "", 10);
+    const lower = command.toLowerCase();
+    if (CHROME_PROCESS_NAMES_LOWER.some((name) => lower.startsWith(name))) {
+      return {
+        kind: "chrome",
+        process: command,
+        ...(Number.isFinite(pid) ? { pid } : {}),
+        reason: "lsof-chrome-listener",
+      };
+    }
+    return {
+      kind: "other",
+      process: command,
+      ...(Number.isFinite(pid) ? { pid } : {}),
+      reason: "lsof-non-chrome-listener",
+    };
+  }
+  return { kind: "unknown", reason: "lsof-unparseable" };
+}
+
+export type ChromeJsonVersionSignal = {
+  ok: boolean;
+  reason: string;
+  product?: string;
+};
+
+/**
+ * Best-effort `GET http://127.0.0.1:<port>/json/version`. Used as a
+ * confirmatory signal for HIGH confidence; never used as a primary gate
+ * because some build flavors of Chrome restrict the HTTP endpoint to
+ * loopback-from-127.0.0.1 with `--remote-allow-origins`.
+ */
+export async function probeChromeJsonVersion(port: number): Promise<ChromeJsonVersionSignal> {
+  if (!Number.isFinite(port) || port <= 0 || port > 65535) {
+    return { ok: false, reason: "invalid-port" };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CHROME_REMOTE_DEBUGGING_HTTP_PROBE_TIMEOUT_MS);
+  timer.unref?.();
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
+      signal: controller.signal,
+      headers: { Host: "localhost" },
+    });
+    if (!res.ok) {
+      return { ok: false, reason: `http-${res.status}` };
+    }
+    const body = (await res.json()) as unknown;
+    const record = asRecord(body);
+    const product = typeof record?.["Browser"] === "string" ? record["Browser"] : "";
+    if (/chrome|chromium/i.test(product)) {
+      return { ok: true, reason: "chrome-json-version", product };
+    }
+    return { ok: false, reason: "non-chrome-product", product };
+  } catch (err) {
+    if ((err as Error).name === "AbortError") {
+      return { ok: false, reason: "http-timeout" };
+    }
+    return { ok: false, reason: "http-error" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export type BrowserAuthSignalProbes = {
+  fileProbe: ChromeRemoteDebuggingProber;
+  portOwnerProbe: (port: number) => Promise<ChromePortOwnerSignal>;
+  jsonVersionProbe: (port: number) => Promise<ChromeJsonVersionSignal>;
+};
+
+const DEFAULT_SIGNAL_PROBES: BrowserAuthSignalProbes = {
+  fileProbe: (input) => chromeRemoteDebuggingProber(input),
+  portOwnerProbe: probeChromePortOwner,
+  jsonVersionProbe: probeChromeJsonVersion,
+};
+
+let signalProbes: BrowserAuthSignalProbes = DEFAULT_SIGNAL_PROBES;
+
+export function setBrowserAuthSignalProbesForTest(
+  probes: Partial<BrowserAuthSignalProbes> | null,
+): void {
+  if (!probes) {
+    signalProbes = DEFAULT_SIGNAL_PROBES;
+    return;
+  }
+  signalProbes = { ...DEFAULT_SIGNAL_PROBES, ...probes };
+}
+
+export type ChromeBrowserAuthLevel = "high" | "medium" | "low";
+
+export type ChromeBrowserAuthHealth = {
+  level: ChromeBrowserAuthLevel;
+  /** True iff `level === "high"`. Preserves the pre-confidence API contract. */
+  attached: boolean;
+  /** Pid of the cached chrome-devtools-mcp child, when HIGH was decided via cache. */
+  mcpPid: number | null;
+  port: number | null;
+  browserUuid: string | null;
+  /** Ordered, deterministic list of the per-signal reasons that produced `level`. */
+  reasons: string[];
+  /**
+   * True iff: Local State toggle is FALSE *and* no listener owns the
+   * candidate port. Only this combination clears LOW for `mayStart: true`.
+   */
+  emptyState: boolean;
+  /** True iff HIGH was decided from a live, ready chrome-devtools-mcp child. */
+  cacheAttached: boolean;
+};
+
+export type StartGateDecision =
+  | { mayStart: true; reason: string }
+  | { mayStart: false; reason: string; level: ChromeBrowserAuthLevel };
+
+/**
+ * Visual auth verifier. Wired here as a typed extension point so the
+ * MEDIUM-confidence path can be lifted to HIGH (or held as MEDIUM with a
+ * specific reason) once peekaboo / vision plumbing lands. The default
+ * verifier is `null`; callers must register one explicitly.
+ */
+export interface BrowserAuthVisualVerifier {
+  /** Detects the macOS "Allow remote debugging?" / consent modal. */
+  checkConsentModal(input: {
+    profileName: string;
+    port: number | null;
+  }): Promise<{ present: boolean; reason: string }>;
+  /** Detects the "controlled by automated test software" banner. */
+  checkAutomationBanner(input: {
+    profileName: string;
+    port: number | null;
+  }): Promise<{ present: boolean; reason: string }>;
+}
+
+let browserAuthVisualVerifier: BrowserAuthVisualVerifier | null = null;
+
+export function setBrowserAuthVisualVerifier(verifier: BrowserAuthVisualVerifier | null): void {
+  browserAuthVisualVerifier = verifier;
+}
+
+export function getBrowserAuthVisualVerifier(): BrowserAuthVisualVerifier | null {
+  return browserAuthVisualVerifier;
+}
+
+/**
+ * Aggregates file, port-owner, and HTTP signals into a single confidence
+ * verdict. Used by `probeChromeMcpHealth` and consumed by `decideStartGate`.
+ *
+ * Decision matrix (after the MCP cache miss):
+ *
+ *   HIGH:    toggle=on  port=listening  owner=chrome           (HTTP confirms when reachable)
+ *   MEDIUM:  toggle=on  port=listening  owner=unknown
+ *            toggle=on  port-file=missing                       (Chrome may be relaunching)
+ *            toggle=on  port=listening  owner=chrome  HTTP=404  (build-restricted endpoint)
+ *   LOW:     toggle=off port=none       owner=none              (truly empty → may start)
+ *            toggle=on  port=stale/!listening                   (contradiction → may not start)
+ *            toggle=*   owner=other                             (someone else owns the port)
+ */
+async function computeBrowserAuthConfidence(
+  input: ChromeRemoteDebuggingProbeInput,
+): Promise<Omit<ChromeBrowserAuthHealth, "cacheAttached" | "mcpPid">> {
+  const file = await signalProbes.fileProbe(input);
+  const reasons: string[] = [`file:${file.reason}`];
+  if (file.reason === "cdp-url-configured" || file.reason === "user-data-dir-unresolved") {
+    return {
+      level: "low",
+      attached: false,
+      port: null,
+      browserUuid: null,
+      reasons,
+      emptyState: true,
+    };
+  }
+  let owner: ChromePortOwnerSignal | null = null;
+  if (file.port !== null) {
+    owner = await signalProbes.portOwnerProbe(file.port);
+    reasons.push(`owner:${owner.reason}`);
+  } else {
+    reasons.push("owner:no-port");
+  }
+  if (owner && owner.kind === "other") {
+    return {
+      level: "low",
+      attached: false,
+      port: file.port,
+      browserUuid: file.browserUuid,
+      reasons,
+      emptyState: false,
+    };
+  }
+  if (!file.toggleEnabled) {
+    const ownerNone = !owner || owner.kind === "none";
+    return {
+      level: "low",
+      attached: false,
+      port: file.port,
+      browserUuid: file.browserUuid,
+      reasons,
+      emptyState: ownerNone && !file.portListening,
+    };
+  }
+  if (file.port === null) {
+    return {
+      level: "medium",
+      attached: false,
+      port: null,
+      browserUuid: file.browserUuid,
+      reasons,
+      emptyState: false,
+    };
+  }
+  if (!file.portListening) {
+    return {
+      level: "low",
+      attached: false,
+      port: file.port,
+      browserUuid: file.browserUuid,
+      reasons,
+      emptyState: false,
+    };
+  }
+  if (!owner || owner.kind !== "chrome") {
+    return {
+      level: "medium",
+      attached: false,
+      port: file.port,
+      browserUuid: file.browserUuid,
+      reasons,
+      emptyState: false,
+    };
+  }
+  const json = await signalProbes.jsonVersionProbe(file.port);
+  reasons.push(`http:${json.reason}`);
+  if (json.ok) {
+    return {
+      level: "high",
+      attached: true,
+      port: file.port,
+      browserUuid: file.browserUuid,
+      reasons,
+      emptyState: false,
+    };
+  }
+  return {
+    level: "medium",
+    attached: false,
+    port: file.port,
+    browserUuid: file.browserUuid,
+    reasons,
+    emptyState: false,
+  };
+}
+
+/**
+ * Confidence-gated, non-spawning health probe for the Chrome MCP transport.
+ *
+ * Reports `level: "high", attached: true` when either (1) the in-process
+ * session cache holds a ready chrome-devtools-mcp child, or (2) the file +
+ * port-owner + HTTP probes all agree the user has remote debugging on and
+ * a Chrome process owns the listening CDP port. Reports MEDIUM/LOW with
+ * `attached: false` for any partial / contradictory state. Never calls
+ * getSession, never spawns, and never awaits a still-pending session —
+ * callers (status polls, listProfiles, GET /tabs, ensureBrowserAvailable)
+ * must not be able to trigger a fresh chrome-devtools-mcp spawn that would
+ * re-pop the macOS automation-consent dialog after a gateway restart.
+ */
+export async function probeChromeMcpHealth(
+  profileName: string,
+  profileOptions?: string | ChromeMcpProfileOptions,
+): Promise<ChromeBrowserAuthHealth> {
+  const options = normalizeChromeMcpOptions(profileOptions);
+  const cacheKey = buildChromeMcpSessionCacheKey(profileName, options);
+  const session = sessions.get(cacheKey);
+  if (session && session.transport.pid != null && sessionReadyState.get(session) === "ready") {
+    return {
+      level: "high",
+      attached: true,
+      mcpPid: session.transport.pid,
+      port: null,
+      browserUuid: null,
+      reasons: ["cache:mcp-session-ready"],
+      emptyState: false,
+      cacheAttached: true,
+    };
+  }
+  const verdict = await computeBrowserAuthConfidence({
+    userDataDir: options.userDataDir,
+    cdpUrl: options.browserUrl,
+  });
+  return { ...verdict, mcpPid: null, cacheAttached: false };
+}
+
+/**
+ * Hard predicate: should an `ensureChromeMcpAvailable` spawn be permitted
+ * given this health verdict? Encoded so blind-start is architecturally
+ * impossible on the chrome-mcp / autoConnect / "user" profile path.
+ *
+ * Rules:
+ *  - HIGH    → mayStart: false (already attached; just use it).
+ *  - MEDIUM  → mayStart: false (visual verifier required to disambiguate;
+ *              spawning here would re-fire the consent dialog).
+ *  - LOW     → mayStart: true ONLY when `emptyState` (toggle off AND no
+ *              port owner) is true. Any other LOW state means a Chrome
+ *              process is running with remote-debugging on but in a state
+ *              we can't safely attach to — re-spawning chrome-devtools-mcp
+ *              would still pop the consent dialog, so we hold.
+ */
+export function decideStartGate(health: ChromeBrowserAuthHealth): StartGateDecision {
+  if (health.level === "high") {
+    return { mayStart: false, reason: "browser-already-attached", level: "high" };
+  }
+  if (health.level === "medium") {
+    return {
+      mayStart: false,
+      reason: "browser-auth-visual-verification-required",
+      level: "medium",
+    };
+  }
+  if (health.emptyState) {
+    return { mayStart: true, reason: "browser-not-running" };
+  }
+  return { mayStart: false, reason: "browser-auth-conflict", level: "low" };
+}
+
+export function formatStartGateBlockedMessage(
+  profileName: string,
+  health: ChromeBrowserAuthHealth,
+  gate: Extract<StartGateDecision, { mayStart: false }>,
+): string {
+  const reasonsTail = health.reasons.length ? ` Signals: ${health.reasons.join(", ")}.` : "";
+  if (gate.level === "high") {
+    return (
+      `Chrome MCP for profile "${profileName}" is already attached; refused to spawn a new ` +
+      `chrome-devtools-mcp child that would re-trigger the browser remote-debugging consent dialog.${reasonsTail}`
+    );
+  }
+  if (gate.level === "medium") {
+    return (
+      `Chrome MCP for profile "${profileName}": browser auth state is uncertain. Visual ` +
+      `confirmation that no remote-debugging consent dialog or automation banner is showing is ` +
+      `required before openclaw can attach. If Chrome is running, keep it open and approve any ` +
+      `pending dialog; otherwise quit Chrome fully and retry.${reasonsTail}`
+    );
+  }
+  return (
+    `Chrome MCP for profile "${profileName}": browser auth signals conflict (e.g. remote ` +
+    `debugging is enabled but no Chrome process owns the CDP port, or another process owns it). ` +
+    `Spawning chrome-devtools-mcp would re-trigger the consent dialog. Quit Chrome fully or ` +
+    `clear the conflicting listener, then retry.${reasonsTail}`
+  );
 }
 
 export async function closeChromeMcpSession(profileName: string): Promise<boolean> {
@@ -1163,6 +1841,16 @@ export function setChromeMcpSessionFactoryForTest(factory: ChromeMcpSessionFacto
 
 export async function resetChromeMcpSessionsForTest(): Promise<void> {
   sessionFactory = null;
+  // Disable the file-based remote-debugging prober by default in tests so that
+  // probeChromeMcpHealth's cache-only behavior is preserved unless a test
+  // opts in via setChromeRemoteDebuggingProberForTest.
+  chromeRemoteDebuggingProber = CHROME_REMOTE_DEBUGGING_PROBER_DISABLED;
+  signalProbes = {
+    fileProbe: (input) => chromeRemoteDebuggingProber(input),
+    portOwnerProbe: async () => ({ kind: "unknown", reason: "test-disabled" }),
+    jsonVersionProbe: async () => ({ ok: false, reason: "test-disabled" }),
+  };
+  browserAuthVisualVerifier = null;
   pendingSessions.clear();
   await stopAllChromeMcpSessions();
 }
