@@ -51,6 +51,16 @@ export type SafeLocalReadResult = {
   stat: Stats;
 };
 
+export type SafePathKind = "missing" | "file" | "directory" | "symlink" | "other";
+
+export type SafePathStatResult = {
+  exists: boolean;
+  kind: SafePathKind;
+  size?: number;
+  realPath?: string;
+  stat?: Stats;
+};
+
 export type FsSafeTestHooks = {
   afterPreOpenLstat?: (filePath: string) => Promise<void> | void;
   beforeOpen?: (filePath: string, flags: number) => Promise<void> | void;
@@ -93,6 +103,93 @@ const OPEN_APPEND_CREATE_FLAGS =
   (SUPPORTS_NOFOLLOW ? fsConstants.O_NOFOLLOW : 0);
 
 const ensureTrailingSep = (value: string) => (value.endsWith(path.sep) ? value : value + path.sep);
+
+type PinnedStatPayload = {
+  blocks: number;
+  blksize: number;
+  rdev: number;
+  gid: number;
+  uid: number;
+  nlink: number;
+  ino: number;
+  dev: number;
+  mode: number;
+  size: number;
+  atimeMs: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  birthtimeMs: number;
+};
+
+function statKindFromMode(mode: number): SafePathKind {
+  const fileType = mode & fsConstants.S_IFMT;
+  if (fileType === fsConstants.S_IFREG) {
+    return "file";
+  }
+  if (fileType === fsConstants.S_IFDIR) {
+    return "directory";
+  }
+  if (fileType === fsConstants.S_IFLNK) {
+    return "symlink";
+  }
+  return "other";
+}
+
+function statsLikeFromPinnedPayload(payload: PinnedStatPayload): Stats {
+  const kind = statKindFromMode(payload.mode);
+  return {
+    blocks: payload.blocks,
+    blksize: payload.blksize,
+    rdev: payload.rdev,
+    gid: payload.gid,
+    uid: payload.uid,
+    nlink: payload.nlink,
+    ino: payload.ino,
+    dev: payload.dev,
+    mode: payload.mode,
+    size: payload.size,
+    atimeMs: payload.atimeMs,
+    mtimeMs: payload.mtimeMs,
+    ctimeMs: payload.ctimeMs,
+    birthtimeMs: payload.birthtimeMs,
+    atime: new Date(payload.atimeMs),
+    mtime: new Date(payload.mtimeMs),
+    ctime: new Date(payload.ctimeMs),
+    birthtime: new Date(payload.birthtimeMs),
+    isFile: () => kind === "file",
+    isDirectory: () => kind === "directory",
+    isSymbolicLink: () => kind === "symlink",
+    isBlockDevice: () => (payload.mode & fsConstants.S_IFMT) === fsConstants.S_IFBLK,
+    isCharacterDevice: () => (payload.mode & fsConstants.S_IFMT) === fsConstants.S_IFCHR,
+    isFIFO: () => (payload.mode & fsConstants.S_IFMT) === fsConstants.S_IFIFO,
+    isSocket: () => (payload.mode & fsConstants.S_IFMT) === fsConstants.S_IFSOCK,
+  } as Stats;
+}
+
+function parsePinnedStatPayload(stdout: string): Stats {
+  const payload: unknown = JSON.parse(stdout);
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    typeof (payload as PinnedStatPayload).dev !== "number" ||
+    typeof (payload as PinnedStatPayload).ino !== "number" ||
+    typeof (payload as PinnedStatPayload).nlink !== "number" ||
+    typeof (payload as PinnedStatPayload).uid !== "number" ||
+    typeof (payload as PinnedStatPayload).gid !== "number" ||
+    typeof (payload as PinnedStatPayload).rdev !== "number" ||
+    typeof (payload as PinnedStatPayload).blksize !== "number" ||
+    typeof (payload as PinnedStatPayload).blocks !== "number" ||
+    typeof (payload as PinnedStatPayload).mode !== "number" ||
+    typeof (payload as PinnedStatPayload).size !== "number" ||
+    typeof (payload as PinnedStatPayload).atimeMs !== "number" ||
+    typeof (payload as PinnedStatPayload).mtimeMs !== "number" ||
+    typeof (payload as PinnedStatPayload).ctimeMs !== "number" ||
+    typeof (payload as PinnedStatPayload).birthtimeMs !== "number"
+  ) {
+    throw new SafeOpenError("invalid-path", "invalid stat result");
+  }
+  return statsLikeFromPinnedPayload(payload as PinnedStatPayload);
+}
 
 async function expandRelativePathWithHome(relativePath: string): Promise<string> {
   let home = process.env.HOME || process.env.USERPROFILE || os.homedir();
@@ -333,6 +430,124 @@ export async function readLocalFileSafely(params: {
     return await readOpenedFileSafely({ opened, maxBytes: params.maxBytes });
   } finally {
     await opened.handle.close().catch(() => {});
+  }
+}
+
+export async function statPathWithinRoot(params: {
+  rootDir: string;
+  relativePath: string;
+  followSymlinks?: boolean;
+  allowMissing?: boolean;
+}): Promise<SafePathStatResult> {
+  const resolved = await resolvePinnedBoundaryPathWithinRoot({
+    rootDir: params.rootDir,
+    relativePath: params.relativePath,
+    policy:
+      params.followSymlinks === false
+        ? PATH_ALIAS_POLICIES.unlinkTarget
+        : PATH_ALIAS_POLICIES.strict,
+  });
+  let realPath = resolved.canonicalPath;
+  if (params.followSymlinks !== false) {
+    try {
+      realPath = await fs.realpath(resolved.canonicalPath);
+    } catch (err) {
+      if (isNotFoundPathError(err)) {
+        if (params.allowMissing === true) {
+          return { exists: false, kind: "missing" };
+        }
+        throw new SafeOpenError("not-found", "file not found", {
+          cause: err instanceof Error ? err : undefined,
+        });
+      }
+      throw err;
+    }
+  }
+  const expectedFollowedStat =
+    params.followSymlinks !== false ? await fs.stat(realPath) : undefined;
+  let stat: Stats;
+  try {
+    if (process.platform === "win32") {
+      throw new SafeOpenError("invalid-path", "safe stat helper unavailable on Windows");
+    } else {
+      const stdout = await runPinnedPathHelper({
+        operation: "stat",
+        rootPath: resolved.rootReal,
+        relativePath: path.relative(resolved.rootReal, realPath).split(path.sep).join("/"),
+        overwrite: params.followSymlinks !== false,
+      });
+      stat = parsePinnedStatPayload(stdout);
+      if (
+        expectedFollowedStat !== undefined &&
+        !sameFileIdentity({ dev: stat.dev, ino: stat.ino }, expectedFollowedStat)
+      ) {
+        throw new SafeOpenError("outside-workspace", "file changed while statting");
+      }
+    }
+  } catch (err) {
+    if (isPinnedPathHelperSpawnError(err)) {
+      throw new SafeOpenError("invalid-path", "safe stat helper unavailable", {
+        cause: err instanceof Error ? err : undefined,
+      });
+    } else {
+      const normalized = normalizePinnedPathError(err);
+      if (normalized instanceof SafeOpenError && normalized.code === "not-found") {
+        if (params.allowMissing === true) {
+          return { exists: false, kind: "missing" };
+        }
+      }
+      throw normalized;
+    }
+  }
+  if (!isPathInside(resolved.rootWithSep, realPath)) {
+    throw new SafeOpenError("outside-workspace", "file is outside workspace root");
+  }
+
+  return {
+    exists: true,
+    kind: stat.isFile()
+      ? "file"
+      : stat.isDirectory()
+        ? "directory"
+        : stat.isSymbolicLink()
+          ? "symlink"
+          : "other",
+    size: stat.size,
+    realPath,
+    stat,
+  };
+}
+
+export async function readdirWithinRoot(params: {
+  rootDir: string;
+  relativePath?: string;
+}): Promise<string[]> {
+  const resolved = await resolvePinnedPathWithinRoot({
+    rootDir: params.rootDir,
+    relativePath: params.relativePath ?? ".",
+    allowRoot: true,
+  });
+  if (process.platform === "win32") {
+    throw new SafeOpenError("invalid-path", "safe directory listing helper unavailable on Windows");
+  }
+  try {
+    const stdout = await runPinnedPathHelper({
+      operation: "readdir",
+      rootPath: resolved.rootReal,
+      relativePath: resolved.relativePosix,
+    });
+    const entries: unknown = JSON.parse(stdout);
+    if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== "string")) {
+      throw new SafeOpenError("invalid-path", "invalid directory listing result");
+    }
+    return entries;
+  } catch (error) {
+    if (isPinnedPathHelperSpawnError(error)) {
+      throw new SafeOpenError("invalid-path", "safe directory listing helper unavailable", {
+        cause: error instanceof Error ? error : undefined,
+      });
+    }
+    throw normalizePinnedPathError(error);
   }
 }
 
@@ -681,6 +896,44 @@ export async function removePathWithinRoot(params: {
     if (isPinnedPathHelperSpawnError(error)) {
       await removePathWithinRootLegacy(resolved);
       return;
+    }
+    throw normalizePinnedPathError(error);
+  }
+}
+
+export async function renamePathWithinRoot(params: {
+  rootDir: string;
+  fromRelativePath: string;
+  toRelativePath: string;
+  overwrite?: boolean;
+}): Promise<void> {
+  const from = await resolvePinnedPathWithinRoot({
+    rootDir: params.rootDir,
+    relativePath: params.fromRelativePath,
+  });
+  const to = await resolvePinnedPathWithinRoot({
+    rootDir: params.rootDir,
+    relativePath: params.toRelativePath,
+  });
+  if (from.rootReal !== to.rootReal) {
+    throw new SafeOpenError("outside-workspace", "rename roots do not match");
+  }
+  if (process.platform === "win32") {
+    throw new SafeOpenError("invalid-path", "safe rename helper unavailable on Windows");
+  }
+  try {
+    await runPinnedPathHelper({
+      operation: "rename",
+      rootPath: from.rootReal,
+      relativePath: from.relativePosix,
+      toRelativePath: to.relativePosix,
+      overwrite: params.overwrite,
+    });
+  } catch (error) {
+    if (isPinnedPathHelperSpawnError(error)) {
+      throw new SafeOpenError("invalid-path", "safe rename helper unavailable", {
+        cause: error instanceof Error ? error : undefined,
+      });
     }
     throw normalizePinnedPathError(error);
   }

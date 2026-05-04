@@ -14,6 +14,8 @@ import {
   copyFileWithinRoot,
   createRootScopedReadFile,
   mkdirPathWithinRoot,
+  readdirWithinRoot,
+  renamePathWithinRoot,
   resolveOpenedFileRealPathForHandle,
   SafeOpenError,
   openFileWithinRoot,
@@ -21,11 +23,24 @@ import {
   readPathWithinRoot,
   readLocalFileSafely,
   removePathWithinRoot,
+  statPathWithinRoot,
   writeFileWithinRoot,
   writeFileFromPathWithinRoot,
 } from "./fs-safe.js";
 
 const tempDirs = createTrackedTempDirs();
+
+async function withMockedPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T>): Promise<T> {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { configurable: true, value: platform });
+  try {
+    return await fn();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(process, "platform", descriptor);
+    }
+  }
+}
 
 afterEach(async () => {
   __setFsSafeTestHooksForTest(undefined);
@@ -387,6 +402,404 @@ describe("fs-safe", () => {
     });
 
     await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("stats files and directories within root safely", async () => {
+    const root = await tempDirs.make("openclaw-fs-safe-root-");
+    await fs.mkdir(path.join(root, "nested"), { recursive: true });
+    await fs.writeFile(path.join(root, "nested", "file.txt"), "hello");
+
+    const fileStat = await statPathWithinRoot({ rootDir: root, relativePath: "nested/file.txt" });
+    expect(fileStat.kind).toBe("file");
+    expect(fileStat.exists).toBe(true);
+    expect(fileStat.size).toBe(5);
+    expect(fileStat.stat).toMatchObject({
+      dev: expect.any(Number),
+      ino: expect.any(Number),
+      nlink: expect.any(Number),
+      uid: expect.any(Number),
+      gid: expect.any(Number),
+    });
+
+    const dirStat = await statPathWithinRoot({ rootDir: root, relativePath: "nested" });
+    expect(dirStat.kind).toBe("directory");
+    expect(dirStat.exists).toBe(true);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "rejects stat through symlinked parent directories outside root",
+    async () => {
+      const root = await tempDirs.make("openclaw-fs-safe-root-");
+      const outside = await tempDirs.make("openclaw-fs-safe-outside-");
+      await fs.writeFile(path.join(outside, "secret.txt"), "secret");
+      await fs.symlink(outside, path.join(root, "slot"));
+
+      await expect(
+        statPathWithinRoot({
+          rootDir: root,
+          relativePath: "slot/secret.txt",
+          followSymlinks: false,
+        }),
+      ).rejects.toMatchObject({ code: "invalid-path" });
+    },
+  );
+
+  it("returns missing stat results within root when allowed", async () => {
+    const root = await tempDirs.make("openclaw-fs-safe-root-");
+
+    await expect(
+      statPathWithinRoot({ rootDir: root, relativePath: "missing.txt", allowMissing: true }),
+    ).resolves.toMatchObject({ exists: false, kind: "missing" });
+    await expect(
+      statPathWithinRoot({ rootDir: root, relativePath: "missing.txt" }),
+    ).rejects.toMatchObject({ code: "not-found" });
+  });
+
+  it("lists directories within root safely", async () => {
+    const root = await tempDirs.make("openclaw-fs-safe-root-");
+    await fs.mkdir(path.join(root, "nested"), { recursive: true });
+    await fs.writeFile(path.join(root, "nested", "b.txt"), "b");
+    await fs.writeFile(path.join(root, "nested", "a.txt"), "a");
+
+    await expect(readdirWithinRoot({ rootDir: root, relativePath: "nested" })).resolves.toEqual([
+      "a.txt",
+      "b.txt",
+    ]);
+  });
+
+  it("renames paths within root safely", async () => {
+    const root = await tempDirs.make("openclaw-fs-safe-root-");
+    await fs.mkdir(path.join(root, "nested"), { recursive: true });
+    await fs.writeFile(path.join(root, "nested", "from.txt"), "hello");
+
+    await renamePathWithinRoot({
+      rootDir: root,
+      fromRelativePath: "nested/from.txt",
+      toRelativePath: "nested/to.txt",
+    });
+
+    await expect(fs.readFile(path.join(root, "nested", "to.txt"), "utf8")).resolves.toBe("hello");
+    await expect(fs.stat(path.join(root, "nested", "from.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("fails closed for stat, readdir, and rename helpers on Windows", async () => {
+    const root = await tempDirs.make("openclaw-fs-safe-root-");
+    await fs.mkdir(path.join(root, "nested"), { recursive: true });
+    await fs.writeFile(path.join(root, "nested", "from.txt"), "hello");
+
+    await withMockedPlatform("win32", async () => {
+      await expect(
+        statPathWithinRoot({ rootDir: root, relativePath: path.join("nested", "from.txt") }),
+      ).rejects.toMatchObject({ code: "invalid-path" });
+      await expect(
+        readdirWithinRoot({ rootDir: root, relativePath: "nested" }),
+      ).rejects.toMatchObject({
+        code: "invalid-path",
+      });
+      await expect(
+        renamePathWithinRoot({
+          rootDir: root,
+          fromRelativePath: path.join("nested", "from.txt"),
+          toRelativePath: path.join("nested", "to.txt"),
+        }),
+      ).rejects.toMatchObject({ code: "invalid-path" });
+    });
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "fails closed when pinned stat helper is unavailable after path changes",
+    async () => {
+      const root = await tempDirs.make("openclaw-fs-safe-root-");
+      const outside = await tempDirs.make("openclaw-fs-safe-outside-");
+      const slot = path.join(root, "slot");
+      await fs.mkdir(slot, { recursive: true });
+      await fs.writeFile(path.join(slot, "safe.txt"), "safe");
+      await fs.writeFile(path.join(outside, "safe.txt"), "secret");
+
+      const runPinnedPathHelperSpy = vi
+        .spyOn(pinnedPathHelperModule, "runPinnedPathHelper")
+        .mockImplementation(async (params) => {
+          if (params.operation === "stat") {
+            await fs.rm(slot, { force: true, recursive: true });
+            await fs.symlink(outside, slot);
+            throw new Error("safe helper unavailable");
+          }
+          throw new Error("unexpected helper operation");
+        });
+
+      try {
+        await expect(
+          statPathWithinRoot({
+            rootDir: root,
+            relativePath: path.join("slot", "safe.txt"),
+            followSymlinks: false,
+          }),
+        ).rejects.toMatchObject({ code: "invalid-path" });
+      } finally {
+        runPinnedPathHelperSpy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "fails closed when pinned readdir helper is unavailable after path changes",
+    async () => {
+      const root = await tempDirs.make("openclaw-fs-safe-root-");
+      const outside = await tempDirs.make("openclaw-fs-safe-outside-");
+      const slot = path.join(root, "slot");
+      await fs.mkdir(slot, { recursive: true });
+      await fs.writeFile(path.join(slot, "safe.txt"), "safe");
+      await fs.writeFile(path.join(outside, "secret.txt"), "secret");
+
+      const runPinnedPathHelperSpy = vi
+        .spyOn(pinnedPathHelperModule, "runPinnedPathHelper")
+        .mockImplementation(async (params) => {
+          if (params.operation === "readdir") {
+            await fs.rm(slot, { force: true, recursive: true });
+            await fs.symlink(outside, slot);
+            throw new Error("safe helper unavailable");
+          }
+          throw new Error("unexpected helper operation");
+        });
+
+      try {
+        await expect(
+          readdirWithinRoot({ rootDir: root, relativePath: "slot" }),
+        ).rejects.toMatchObject({
+          code: "invalid-path",
+        });
+      } finally {
+        runPinnedPathHelperSpy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "fails closed when pinned rename helper is unavailable after path changes",
+    async () => {
+      const root = await tempDirs.make("openclaw-fs-safe-root-");
+      const outside = await tempDirs.make("openclaw-fs-safe-outside-");
+      const slot = path.join(root, "slot");
+      await fs.mkdir(slot, { recursive: true });
+      await fs.writeFile(path.join(slot, "from.txt"), "from");
+      await fs.writeFile(path.join(outside, "from.txt"), "secret");
+
+      const runPinnedPathHelperSpy = vi
+        .spyOn(pinnedPathHelperModule, "runPinnedPathHelper")
+        .mockImplementation(async (params) => {
+          if (params.operation === "rename") {
+            await fs.rm(slot, { force: true, recursive: true });
+            await fs.symlink(outside, slot);
+            throw new Error("safe helper unavailable");
+          }
+          throw new Error("unexpected helper operation");
+        });
+
+      try {
+        await expect(
+          renamePathWithinRoot({
+            rootDir: root,
+            fromRelativePath: path.join("slot", "from.txt"),
+            toRelativePath: "to.txt",
+            overwrite: true,
+          }),
+        ).rejects.toMatchObject({ code: "invalid-path" });
+      } finally {
+        runPinnedPathHelperSpy.mockRestore();
+      }
+      await expect(fs.readFile(path.join(outside, "from.txt"), "utf8")).resolves.toBe("secret");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "does not stat out-of-root files when path parents change before pinned stat",
+    async () => {
+      const root = await tempDirs.make("openclaw-fs-safe-root-");
+      const outside = await tempDirs.make("openclaw-fs-safe-outside-");
+      const slot = path.join(root, "slot");
+      await fs.mkdir(slot, { recursive: true });
+      await fs.writeFile(path.join(slot, "safe.txt"), "safe");
+      await fs.writeFile(path.join(outside, "safe.txt"), "secret");
+
+      const realRunPinnedPathHelper = pinnedPathHelperModule.runPinnedPathHelper;
+      const runPinnedPathHelperSpy = vi
+        .spyOn(pinnedPathHelperModule, "runPinnedPathHelper")
+        .mockImplementation(async (params) => {
+          if (params.operation === "stat") {
+            await fs.rm(slot, { force: true, recursive: true });
+            await fs.symlink(outside, slot);
+          }
+          return await realRunPinnedPathHelper(params);
+        });
+
+      try {
+        await expect(
+          statPathWithinRoot({
+            rootDir: root,
+            relativePath: path.join("slot", "safe.txt"),
+            followSymlinks: false,
+          }),
+        ).rejects.toMatchObject({ code: "invalid-path" });
+      } finally {
+        runPinnedPathHelperSpy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "does not stat raced final symlinks outside root when following symlinks",
+    async () => {
+      const root = await tempDirs.make("openclaw-fs-safe-root-");
+      const outside = await tempDirs.make("openclaw-fs-safe-outside-");
+      const insideTarget = path.join(root, "inside.txt");
+      const outsideTarget = path.join(outside, "inside.txt");
+      const linkPath = path.join(root, "link.txt");
+      await fs.writeFile(insideTarget, "inside");
+      await fs.writeFile(outsideTarget, "secret");
+      await fs.symlink(insideTarget, linkPath);
+
+      const realRunPinnedPathHelper = pinnedPathHelperModule.runPinnedPathHelper;
+      const runPinnedPathHelperSpy = vi
+        .spyOn(pinnedPathHelperModule, "runPinnedPathHelper")
+        .mockImplementation(async (params) => {
+          if (params.operation === "stat") {
+            await fs.rm(insideTarget, { force: true });
+            await fs.symlink(outsideTarget, insideTarget);
+          }
+          return await realRunPinnedPathHelper(params);
+        });
+
+      try {
+        await expect(
+          statPathWithinRoot({
+            rootDir: root,
+            relativePath: "link.txt",
+          }),
+        ).rejects.toMatchObject({ code: "outside-workspace" });
+      } finally {
+        runPinnedPathHelperSpy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "does not list out-of-root directories when path parents change before pinned readdir",
+    async () => {
+      const root = await tempDirs.make("openclaw-fs-safe-root-");
+      const outside = await tempDirs.make("openclaw-fs-safe-outside-");
+      const slot = path.join(root, "slot");
+      await fs.mkdir(slot, { recursive: true });
+      await fs.writeFile(path.join(slot, "safe.txt"), "safe");
+      await fs.writeFile(path.join(outside, "secret.txt"), "secret");
+
+      const realRunPinnedPathHelper = pinnedPathHelperModule.runPinnedPathHelper;
+      const runPinnedPathHelperSpy = vi
+        .spyOn(pinnedPathHelperModule, "runPinnedPathHelper")
+        .mockImplementation(async (params) => {
+          if (params.operation === "readdir") {
+            await fs.rm(slot, { recursive: true, force: true });
+            await fs.symlink(outside, slot);
+          }
+          return await realRunPinnedPathHelper(params);
+        });
+
+      try {
+        await expect(
+          readdirWithinRoot({ rootDir: root, relativePath: "slot" }),
+        ).rejects.toMatchObject({
+          code: "invalid-path",
+        });
+      } finally {
+        runPinnedPathHelperSpy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "does not clobber a raced destination when overwrite is disabled",
+    async () => {
+      const root = await tempDirs.make("openclaw-fs-safe-root-");
+      await fs.writeFile(path.join(root, "from.txt"), "from");
+
+      const realRunPinnedPathHelper = pinnedPathHelperModule.runPinnedPathHelper;
+      const runPinnedPathHelperSpy = vi
+        .spyOn(pinnedPathHelperModule, "runPinnedPathHelper")
+        .mockImplementation(async (params) => {
+          if (params.operation === "rename") {
+            await fs.writeFile(path.join(root, "to.txt"), "existing");
+          }
+          return await realRunPinnedPathHelper(params);
+        });
+
+      try {
+        await expect(
+          renamePathWithinRoot({
+            rootDir: root,
+            fromRelativePath: "from.txt",
+            toRelativePath: "to.txt",
+          }),
+        ).rejects.toMatchObject({ code: "invalid-path" });
+      } finally {
+        runPinnedPathHelperSpy.mockRestore();
+      }
+      await expect(fs.readFile(path.join(root, "to.txt"), "utf8")).resolves.toBe("existing");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "does not rename into out-of-root directories when destination parents change before pinned rename",
+    async () => {
+      const root = await tempDirs.make("openclaw-fs-safe-root-");
+      const outside = await tempDirs.make("openclaw-fs-safe-outside-");
+      await fs.writeFile(path.join(root, "from.txt"), "hello");
+      const slot = path.join(root, "slot");
+
+      const realRunPinnedPathHelper = pinnedPathHelperModule.runPinnedPathHelper;
+      const runPinnedPathHelperSpy = vi
+        .spyOn(pinnedPathHelperModule, "runPinnedPathHelper")
+        .mockImplementation(async (params) => {
+          if (params.operation === "rename") {
+            await fs.symlink(outside, slot);
+          }
+          return await realRunPinnedPathHelper(params);
+        });
+
+      try {
+        await expect(
+          renamePathWithinRoot({
+            rootDir: root,
+            fromRelativePath: "from.txt",
+            toRelativePath: path.join("slot", "to.txt"),
+          }),
+        ).rejects.toMatchObject({ code: "invalid-path" });
+      } finally {
+        runPinnedPathHelperSpy.mockRestore();
+      }
+      await expect(fs.stat(path.join(outside, "to.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("rejects stat, list, and rename traversal outside root", async () => {
+    const root = await tempDirs.make("openclaw-fs-safe-root-");
+    await expect(
+      statPathWithinRoot({ rootDir: root, relativePath: "../escape.txt" }),
+    ).rejects.toMatchObject({
+      code: "invalid-path",
+    });
+    await expect(
+      readdirWithinRoot({ rootDir: root, relativePath: "../escape" }),
+    ).rejects.toMatchObject({
+      code: "invalid-path",
+    });
+    await expect(
+      renamePathWithinRoot({
+        rootDir: root,
+        fromRelativePath: "from.txt",
+        toRelativePath: "../escape.txt",
+      }),
+    ).rejects.toMatchObject({ code: "invalid-path" });
   });
 
   it("creates directories within root safely", async () => {

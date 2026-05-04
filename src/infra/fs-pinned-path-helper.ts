@@ -3,6 +3,7 @@ import fsSync from "node:fs";
 
 const LOCAL_PINNED_PATH_PYTHON = [
   "import errno",
+  "import json",
   "import os",
   "import stat",
   "import sys",
@@ -10,6 +11,8 @@ const LOCAL_PINNED_PATH_PYTHON = [
   "operation = sys.argv[1]",
   "root_path = sys.argv[2]",
   "relative_path = sys.argv[3]",
+  "to_relative_path = sys.argv[4] if len(sys.argv) > 4 else ''",
+  "overwrite = len(sys.argv) > 5 and sys.argv[5] == '1'",
   "",
   "DIR_FLAGS = os.O_RDONLY",
   "if hasattr(os, 'O_DIRECTORY'):",
@@ -40,7 +43,7 @@ const LOCAL_PINNED_PATH_PYTHON = [
   "        os.close(current_fd)",
   "        raise",
   "",
-  "def mkdirp_within_root(root_fd, segments):",
+  "def mkdirp_within_root_fd(root_fd, segments):",
   "    current_fd = os.dup(root_fd)",
   "    try:",
   "        for segment in segments:",
@@ -52,8 +55,14 @@ const LOCAL_PINNED_PATH_PYTHON = [
   "                next_fd = open_dir(segment, dir_fd=current_fd)",
   "            os.close(current_fd)",
   "            current_fd = next_fd",
-  "    finally:",
+  "        return current_fd",
+  "    except Exception:",
   "        os.close(current_fd)",
+  "        raise",
+  "",
+  "def mkdirp_within_root(root_fd, segments):",
+  "    fd = mkdirp_within_root_fd(root_fd, segments)",
+  "    os.close(fd)",
   "",
   "def remove_within_root(root_fd, segments):",
   "    if not segments:",
@@ -71,6 +80,65 @@ const LOCAL_PINNED_PATH_PYTHON = [
   "    finally:",
   "        os.close(parent_fd)",
   "",
+  "def readdir_within_root(root_fd, segments):",
+  "    dir_fd = walk_existing_path(root_fd, segments)",
+  "    try:",
+  "        print(json.dumps(sorted(os.listdir(dir_fd))))",
+  "    finally:",
+  "        os.close(dir_fd)",
+  "",
+  "def stat_within_root(root_fd, segments, follow_symlinks):",
+  "    if not segments:",
+  "        target_stat = os.fstat(root_fd)",
+  "    else:",
+  "        parent_fd = walk_existing_path(root_fd, segments[:-1])",
+  "        try:",
+  "            basename = segments[-1]",
+  "            validate_segment(basename)",
+  "            target_stat = os.stat(basename, dir_fd=parent_fd, follow_symlinks=follow_symlinks)",
+  "        finally:",
+  "            os.close(parent_fd)",
+  "    print(json.dumps({",
+  "        'dev': getattr(target_stat, 'st_dev', 0),",
+  "        'ino': getattr(target_stat, 'st_ino', 0),",
+  "        'nlink': getattr(target_stat, 'st_nlink', 0),",
+  "        'uid': getattr(target_stat, 'st_uid', 0),",
+  "        'gid': getattr(target_stat, 'st_gid', 0),",
+  "        'rdev': getattr(target_stat, 'st_rdev', 0),",
+  "        'blksize': getattr(target_stat, 'st_blksize', 0),",
+  "        'blocks': getattr(target_stat, 'st_blocks', 0),",
+  "        'mode': target_stat.st_mode,",
+  "        'size': target_stat.st_size,",
+  "        'mtimeMs': target_stat.st_mtime_ns / 1000000,",
+  "        'ctimeMs': target_stat.st_ctime_ns / 1000000,",
+  "        'atimeMs': target_stat.st_atime_ns / 1000000,",
+  "        'birthtimeMs': getattr(target_stat, 'st_birthtime', target_stat.st_ctime) * 1000,",
+  "    }))",
+  "",
+  "def rename_within_root(root_fd, source_segments, dest_segments, overwrite):",
+  "    if not source_segments or not dest_segments:",
+  "        raise OSError(errno.EPERM, 'refusing to rename root path')",
+  "    source_parent_fd = walk_existing_path(root_fd, source_segments[:-1])",
+  "    dest_parent_fd = None",
+  "    try:",
+  "        source_basename = source_segments[-1]",
+  "        dest_basename = dest_segments[-1]",
+  "        validate_segment(source_basename)",
+  "        validate_segment(dest_basename)",
+  "        dest_parent_fd = mkdirp_within_root_fd(root_fd, dest_segments[:-1])",
+  "        if not overwrite:",
+  "            source_stat = os.lstat(source_basename, dir_fd=source_parent_fd)",
+  "            if not stat.S_ISREG(source_stat.st_mode) or stat.S_ISLNK(source_stat.st_mode):",
+  "                raise OSError(errno.EPERM, 'no-overwrite rename only supports regular files', source_basename)",
+  "            os.link(source_basename, dest_basename, src_dir_fd=source_parent_fd, dst_dir_fd=dest_parent_fd, follow_symlinks=False)",
+  "            os.unlink(source_basename, dir_fd=source_parent_fd)",
+  "            return",
+  "        os.rename(source_basename, dest_basename, src_dir_fd=source_parent_fd, dst_dir_fd=dest_parent_fd)",
+  "    finally:",
+  "        os.close(source_parent_fd)",
+  "        if dest_parent_fd is not None:",
+  "            os.close(dest_parent_fd)",
+  "",
   "root_fd = open_dir(root_path)",
   "try:",
   "    segments = split_segments(relative_path)",
@@ -78,6 +146,12 @@ const LOCAL_PINNED_PATH_PYTHON = [
   "        mkdirp_within_root(root_fd, segments)",
   "    elif operation == 'remove':",
   "        remove_within_root(root_fd, segments)",
+  "    elif operation == 'readdir':",
+  "        readdir_within_root(root_fd, segments)",
+  "    elif operation == 'stat':",
+  "        stat_within_root(root_fd, segments, overwrite)",
+  "    elif operation == 'rename':",
+  "        rename_within_root(root_fd, segments, split_segments(to_relative_path), overwrite)",
   "    else:",
   "        raise RuntimeError(f'unknown pinned path operation: {operation}')",
   "finally:",
@@ -138,18 +212,33 @@ export function isPinnedPathHelperSpawnError(error: unknown): boolean {
 }
 
 export async function runPinnedPathHelper(params: {
-  operation: "mkdirp" | "remove";
+  operation: "mkdirp" | "remove" | "readdir" | "rename" | "stat";
   rootPath: string;
   relativePath: string;
-}): Promise<void> {
+  toRelativePath?: string;
+  overwrite?: boolean;
+}): Promise<string> {
   const child = spawn(
     resolvePinnedPathPython(),
-    ["-c", LOCAL_PINNED_PATH_PYTHON, params.operation, params.rootPath, params.relativePath],
+    [
+      "-c",
+      LOCAL_PINNED_PATH_PYTHON,
+      params.operation,
+      params.rootPath,
+      params.relativePath,
+      params.toRelativePath ?? "",
+      params.overwrite === true ? "1" : "0",
+    ],
     {
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
     },
   );
 
+  let stdout = "";
+  child.stdout.setEncoding?.("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    stdout += chunk;
+  });
   let stderr = "";
   child.stderr.setEncoding?.("utf8");
   child.stderr.on("data", (chunk: string) => {
@@ -165,4 +254,5 @@ export async function runPinnedPathHelper(params: {
   if (code !== 0) {
     throw buildPinnedPathError(stderr, code, signal);
   }
+  return stdout;
 }
