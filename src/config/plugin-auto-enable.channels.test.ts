@@ -417,5 +417,25 @@ describe("applyPluginAutoEnable channels", () => {
       expect(result.config.channels?.imessage?.enabled).toBe(true);
       expect(result.changes.join("\n")).toContain("iMessage configured, enabled automatically.");
     });
+
+    it("does not add feishu channel id to plugins.allow when no plugin claims it", () => {
+      // Regression test: when a channel is configured but no plugin in the registry
+      // claims that channel, the channel id should NOT be added to plugins.allow.
+      // Previously, collectPluginIdsForConfiguredChannel fell back to returning the
+      // channel id as a plugin id, causing "feishu" to be incorrectly added to
+      // plugins.allow and triggering a "plugin not found" warning.
+      const result = applyPluginAutoEnable({
+        config: {
+          channels: { feishu: { enabled: true, defaultAccount: "main" } },
+          plugins: { allow: ["discord", "telegram"] }, // restrictive allowlist without feishu
+        },
+        env: makeIsolatedEnv(),
+        // Empty registry: no plugin claims "feishu"
+        manifestRegistry: makeRegistry([]),
+      });
+
+      // plugins.allow should NOT contain "feishu"
+      expect(result.config.plugins?.allow ?? []).not.toContain("feishu");
+    });
   });
 });
