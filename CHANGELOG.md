@@ -63,6 +63,7 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Agents/OpenAI tool schema: thread `model.compat` through `normalizeOpenAIStrictToolParameters` and `normalizeStrictOpenAIJsonSchema` so providers that declare `unsupportedToolSchemaKeywords` (e.g. Fireworks rejecting `not`) actually get those keywords stripped from tool schemas before the request reaches the wire. Previously the catalog hint was carried but ignored, leaving `kimi-k2p5-turbo` non-functional for tool use. Fixes #75467; refs #75444. Thanks @lonexreb.
 - fix: harden backend message action gateway routing [AI]. (#76374) Thanks @pgondhi987.
 - Gate QQBot streaming command auth [AI]. (#76375) Thanks @pgondhi987.
 - Plugins/install: suppress dangerous-pattern scanner warnings for trusted official OpenClaw npm installs, so installing `@openclaw/discord` no longer prints credential-harvesting warnings for the official package.
