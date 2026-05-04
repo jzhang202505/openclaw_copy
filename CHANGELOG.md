@@ -45,10 +45,9 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
-- Telegram: clean up tool-only draft previews after assistant message boundaries so transient `Surfacing...` tool-status bubbles do not linger when no matching final preview arrives. Thanks @BunsDev.
-- Cron: surface failed isolated-run diagnostics in `cron show`, status, and run history when requested tools are unavailable, so blocked cron runs report the actual tool-policy failure instead of a misleading green result. Fixes #75763. Thanks @RyanSandoval.
-- TUI/escape abort: track the in-flight runId after `chat.send` resolves so pressing Esc during the gap before the first gateway event aborts the run instead of repeatedly printing `no active run`. Fixes #1296. Thanks @Lukavyi and @romneyda.
-- TUI/render: stop the long-token sanitizer from injecting literal spaces inside inline code spans, fenced code blocks, table borders, and bare hyphenated/dotted identifiers, so copied package names, entity IDs, and shell line-continuations stay byte-for-byte intact while narrow-terminal protection still chunks unidentifiable long prose tokens. Fixes #48432, #39505. Thanks @DocOellerson, @xeusoc, @CCcassiusdjs, @akramcodez, @brokemac79, @romneyda.
+- Agents/subagent: add bounded transient-error retry to sweep delete so gateway close(1006) during archive cleanup no longer silently drops the delete and leaves stale sessions. Also removes unused `deleteSubagentSessionForCleanup` import.
+- Agents/subagent: pin the readiness probe to admin scope instead of read scope so that subsequent write/admin lifecycle calls cannot fail with close(1008) scope-upgrade pairing errors.
+- Agents/subagent: pin the readiness probe to admin scope instead of read scope so that subsequent write/admin lifecycle calls cannot fail with close(1008) scope-upgrade pairing errors. Also move the probe after local spawn guards (allowlist, sandbox) so denied spawns return their intended errors without contacting the gateway.
 - Gateway/status: label Linux managed gateway services as `systemd user`, making status output explicit about the user-service scope instead of implying a system-level unit. Thanks @vincentkoc.
 - Plugins/install: remove the previous managed plugin directory when a reinstall switches sources, so stale ClawHub and npm copies no longer keep duplicate plugin ids in discovery after the new install wins. Thanks @vincentkoc.
 - Plugins/install: let official plugin reinstall recovery repair source-only installed runtime shadows, so `openclaw plugins install npm:@openclaw/discord --force` can replace the bad package instead of stopping at stale config validation. Thanks @vincentkoc.
