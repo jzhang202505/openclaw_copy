@@ -46,6 +46,7 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Memory-core/dreaming: raise the Dream Diary narrative subagent timeout default from 60s to 240s and accept `OPENCLAW_DREAMING_NARRATIVE_TIMEOUT_MS` for operator overrides so multi-workspace and slower-host setups stop losing every dreaming phase to a hard 60-second budget. Fixes #76333. (#76342) Thanks @ottodeng.
 - fix(gateway): clamp unbound websocket auth scopes [AI]. (#77413) Thanks @pgondhi987.
 - Gate zalouser startup name matching [AI]. (#77411) Thanks @pgondhi987.
 - fix(device-pair): require pairing scope for pair command [AI]. (#76377) Thanks @pgondhi987.
