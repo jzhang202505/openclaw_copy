@@ -10,6 +10,7 @@ Docs: https://docs.openclaw.ai
 
 ### Changes
 
+- ClawDock/dashboard: replace the container-internal port in the URL returned by `clawdock-dashboard` with the host-published `OPENCLAW_GATEWAY_PORT` from `.env` (default 18789), so the browser opens the correct host URL when the gateway port is remapped. Docker Compose publish formats (`host:port`, `[::1]:port`) are normalized to a bare port number. Fixes #77344. (#77425) Thanks @hclsys.
 - Models/auth: add `openclaw models auth list [--provider <id>] [--json]` so users can inspect saved per-agent auth profiles without dumping secrets or hitting the old “too many arguments” path. Thanks @vincentkoc.
 - Control UI/header: show the active agent name in dashboard breadcrumbs without adding the current session key, keeping non-chat views oriented without crowding the topbar.
 - Control UI/cron: make the New Job sidebar collapsible so the jobs list can reclaim space while keeping the form one click away. Thanks @BunsDev.
