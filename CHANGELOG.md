@@ -10,6 +10,7 @@ Docs: https://docs.openclaw.ai
 
 ### Changes
 
+- Plugins/auto-enable: use the plugin manifest id (not the built-in channel alias) when a plugin claiming a built-in channel id (e.g. `telegram`, `wecom`) does not declare `preferOver`, so `plugins.allow` and `plugins.entries` are keyed by the actual plugin id rather than the channel id. (#77441)
 - Models/auth: add `openclaw models auth list [--provider <id>] [--json]` so users can inspect saved per-agent auth profiles without dumping secrets or hitting the old “too many arguments” path. Thanks @vincentkoc.
 - Control UI/header: show the active agent name in dashboard breadcrumbs without adding the current session key, keeping non-chat views oriented without crowding the topbar.
 - Control UI/cron: make the New Job sidebar collapsible so the jobs list can reclaim space while keeping the form one click away. Thanks @BunsDev.
