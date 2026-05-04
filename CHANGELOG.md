@@ -63,6 +63,7 @@ Docs: https://docs.openclaw.ai
 
 ### Fixes
 
+- Agents/OpenAI-completions stream: normalize structured `delta.content` and `reasoning_content` arrays of typed blocks (including nested Mistral `type:"thinking"` blocks whose `thinking` value is itself an array of text sub-blocks) so reasoning-capable Mistral models no longer produce `[object Object]` runs in user-visible chat replies, session transcripts, and memory. Fixes #75268; refs #70806. Thanks @lonexreb.
 - fix: harden backend message action gateway routing [AI]. (#76374) Thanks @pgondhi987.
 - Gate QQBot streaming command auth [AI]. (#76375) Thanks @pgondhi987.
 - Plugins/install: suppress dangerous-pattern scanner warnings for trusted official OpenClaw npm installs, so installing `@openclaw/discord` no longer prints credential-harvesting warnings for the official package.
