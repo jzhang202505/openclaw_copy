@@ -26487,6 +26487,26 @@ export const GENERATED_BASE_CONFIG_SCHEMA: BaseConfigSchemaResponse = {
       help: 'Include elapsed time in message envelopes ("on" or "off").',
       tags: ["advanced"],
     },
+    "agents.defaults.sessionTitle": {
+      label: "Session Auto-Title",
+      help: "Auto-generate session titles via AI summarization after a configurable number of turns.",
+      tags: ["storage"],
+    },
+    "agents.defaults.sessionTitle.enabled": {
+      label: "Enable Auto-Title Generation",
+      help: "When enabled, a concise AI-generated title replaces the truncated first-message default after enough turns.",
+      tags: ["storage"],
+    },
+    "agents.defaults.sessionTitle.turnsBeforeTitle": {
+      label: "Turns Before Title Generation",
+      help: "Number of user turns before triggering AI title generation (1–20, default 3).",
+      tags: ["storage"],
+    },
+    "agents.defaults.sessionTitle.maxChars": {
+      label: "Max Title Characters",
+      help: "Maximum character length for the generated title (10–200, default 50).",
+      tags: ["performance", "storage"],
+    },
     "agents.defaults.memorySearch": {
       label: "Memory Search",
       help: "Vector search over MEMORY.md and memory/*.md (per-agent overrides supported).",
