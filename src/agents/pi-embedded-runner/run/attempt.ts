@@ -2784,6 +2784,8 @@ export async function runEmbeddedAttempt(
           const promptSubmission = resolveRuntimeContextPromptParts({
             effectivePrompt,
             transcriptPrompt: effectiveTranscriptPrompt,
+            preserveRuntimeContextInPrompt:
+              params.config?.agents?.defaults?.runtimeContextPlacement === "prompt",
           });
           const currentTurnPromptContextSuffix = promptSubmission.runtimeOnly
             ? ""

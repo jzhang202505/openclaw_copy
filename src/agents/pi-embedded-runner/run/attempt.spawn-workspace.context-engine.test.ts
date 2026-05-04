@@ -207,6 +207,49 @@ describe("runEmbeddedAttempt context engine sessionKey forwarding", () => {
     }
   });
 
+  it("can preserve runtime context in the submitted prompt when local cache mode is enabled", async () => {
+    const seen: { prompt?: string; messages?: unknown[]; systemPrompt?: string } = {};
+
+    const result = await createContextEngineAttemptRunner({
+      contextEngine: createContextEngineBootstrapAndAssemble(),
+      sessionKey,
+      tempPaths,
+      attemptOverrides: {
+        config: {
+          agents: {
+            defaults: {
+              runtimeContextPlacement: "prompt",
+            },
+          },
+        } as OpenClawConfig,
+        prompt: [
+          "visible ask",
+          "",
+          "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+          "secret runtime context",
+          "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        ].join("\n"),
+        transcriptPrompt: "visible ask",
+      },
+      sessionPrompt: async (session, prompt) => {
+        seen.prompt = prompt;
+        seen.messages = [...session.messages];
+        seen.systemPrompt = session.agent.state.systemPrompt;
+        session.messages = [
+          ...session.messages,
+          { role: "assistant", content: "done", timestamp: 2 },
+        ];
+      },
+    });
+
+    expect(seen.prompt).toContain("visible ask");
+    expect(seen.prompt).toContain("OPENCLAW_INTERNAL_CONTEXT");
+    expect(seen.prompt).toContain("secret runtime context");
+    expect(result.finalPromptText).toBe(seen.prompt);
+    expect(JSON.stringify(seen.messages)).not.toContain("openclaw.runtime-context");
+    expect(seen.systemPrompt ?? "").not.toContain("secret runtime context");
+  });
+
   it("keeps bootstrap truncation warnings out of WebChat runtime context", async () => {
     const seen: { prompt?: string; messages?: unknown[] } = {};
     hoisted.resolveBootstrapContextForRunMock.mockResolvedValueOnce({
