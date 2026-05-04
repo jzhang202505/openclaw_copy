@@ -47,6 +47,7 @@ Docs: https://docs.openclaw.ai
 
 - Agents/subagent: add bounded transient-error retry to sweep delete so gateway close(1006) during archive cleanup no longer silently drops the delete and leaves stale sessions. Also removes unused `deleteSubagentSessionForCleanup` import.
 - Agents/subagent: pin the readiness probe to admin scope instead of read scope so that subsequent write/admin lifecycle calls cannot fail with close(1008) scope-upgrade pairing errors.
+- Agents/subagent: pin the readiness probe to admin scope instead of read scope so that subsequent write/admin lifecycle calls cannot fail with close(1008) scope-upgrade pairing errors. Also move the probe after local spawn guards (allowlist, sandbox) so denied spawns return their intended errors without contacting the gateway.
 - Gateway/status: label Linux managed gateway services as `systemd user`, making status output explicit about the user-service scope instead of implying a system-level unit. Thanks @vincentkoc.
 - Plugins/install: remove the previous managed plugin directory when a reinstall switches sources, so stale ClawHub and npm copies no longer keep duplicate plugin ids in discovery after the new install wins. Thanks @vincentkoc.
 - Plugins/install: let official plugin reinstall recovery repair source-only installed runtime shadows, so `openclaw plugins install npm:@openclaw/discord --force` can replace the bad package instead of stopping at stale config validation. Thanks @vincentkoc.
